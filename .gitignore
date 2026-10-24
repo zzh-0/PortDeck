@@ -1,0 +1,27 @@
+.DS_Store
+# Build products and generated Xcode project (source: project.yml)
+/.build/
+/dist/
+/.swiftpm/
+/PortDeck.xcodeproj/
+*.xcuserstate
+xcuserdata/
+DerivedData/
+/.xcode-derived/
+*.xcarchive/
+*.xcresult/
+# Local task configuration, app backups, and runtime output
+/.codex/
+/.old-portdeck-copies/
+*.log
+# Local environments and signing material
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.p8
+*.cer
+*.provisionprofile
+*.mobileprovision
