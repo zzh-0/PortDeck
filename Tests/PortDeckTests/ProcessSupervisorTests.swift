@@ -143,17 +143,40 @@ import Testing
         let supervisor = DefaultProcessSupervisor(captureExecutableURL: fixture.executable, temporaryDirectory: fixture.directory)
         let events = CaptureEvents()
         let marker = fixture.directory.appendingPathComponent("descendant-survived")
+        let release = fixture.directory.appendingPathComponent("release-descendant")
+        let descendantPIDFile = fixture.directory.appendingPathComponent("descendant.pid")
+        var descendantIdentity: ProcessLogCapture.Identity?
+        defer { terminateTemporaryProcess(descendantIdentity) }
         let service = ManagedService(name: "Inherited output", workingDirectory: "/tmp", executable: "/bin/sh", arguments: [
-            "-c", "(/bin/sleep 0.8; printf descendant; printf survived > \"$1\") & printf rootTail; exit 0", "fixture", marker.path
+            "-c", #"""
+            (while [ ! -f "$2" ]; do /bin/sleep 0.05; done; printf descendant && printf survived > "$1") &
+            printf '%s' "$!" > "$3"
+            printf rootTail
+            exit 0
+            """#,
+            "fixture", marker.path, release.path, descendantPIDFile.path
         ])
         let pid = try supervisor.start(service: service, onOutput: { events.output($0) }, onTermination: { events.terminate($0) })
         let identity = ProcessLogCapture.Identity.read(pid)
         defer { terminateTemporaryProcess(identity) }
+        try await waitUntil {
+            guard let text = try? String(contentsOf: descendantPIDFile) else { return false }
+            return Int32(text) != nil
+        }
+        let descendantPID = try #require(Int32(String(contentsOf: descendantPIDFile)))
+        descendantIdentity = try #require(ProcessLogCapture.Identity.read(descendantPID))
+
+        // The descendant holds stdout open until explicitly released. Completion
+        // must not depend on it exiting, even if the test task is scheduled late.
         try await waitUntil { events.terminated }
         #expect(events.text == "rootTail")
+        #expect(events.status == 0)
+        #expect(descendantIdentity?.isCurrent == true)
         #expect(!FileManager.default.fileExists(atPath: marker.path))
-        try await waitUntil { FileManager.default.fileExists(atPath: marker.path) }
+        try Data().write(to: release)
+        try await waitUntil { (try? String(contentsOf: marker)) == "survived" }
         #expect(try String(contentsOf: marker) == "survived")
+        #expect(events.text == "rootTail")
     }
 
     @Test func utf8Decoder_handlesEverySplitAndMalformedTail() {
