@@ -11,7 +11,7 @@ struct RootView: View {
     @State private var groupingService: ManagedService?
     @FocusState private var searchFocused: Bool
 
-    private var index: ServiceListIndex { ServiceListIndex(endpoints: store.endpoints) }
+    private var index: ServiceListIndex { store.serviceIndex }
     private var displayedGroups: [EndpointProcessGroup] { index.displayedProcessGroups(using: displayPreferences.visibility) }
     private var effectiveSelection: SidebarSelection? { index.visibleSelection(selection, using: displayPreferences.visibility) }
     private var visibleServices: [ManagedService] {
@@ -34,6 +34,16 @@ struct RootView: View {
         NavigationSplitView {
             VStack(spacing: 0) {
                 sidebarControls
+                if let error = store.scanError {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Label("端口扫描失败", systemImage: "exclamationmark.triangle.fill")
+                            .font(.callout.weight(.medium)).foregroundStyle(.orange)
+                        Text(store.hasScanned ? "保留上次结果，正在自动重试。" : "正在自动重试。")
+                        Text(error).lineLimit(2).help(error).textSelection(.enabled)
+                    }
+                    .font(.caption).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12).padding(.bottom, 8)
+                }
                 List(selection: stableSelection) {
                     if let service = hiddenSelectedService {
                         Section("当前选择 · 不符合筛选") { serviceRow(service) }
@@ -96,7 +106,12 @@ struct RootView: View {
                         }
                     }
                     Section("发现的进程") {
-                        ForEach(visibleGroups.filter { !$0.isOllama && !$0.isLMStudio }) { processRow($0) }
+                        let processes = visibleGroups.filter { !$0.isOllama && !$0.isLMStudio }
+                        ForEach(processes) { processRow($0) }
+                        if processes.isEmpty && !isFiltering && store.scanError == nil {
+                            Text(store.hasScanned ? "暂无其他监听进程" : "正在扫描监听端口…")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
                         if filter == .external {
                             Text("未关联的进程仅确认端口正在监听，无法从端口快照判断是否暂停。")
                                 .font(.caption).foregroundStyle(.secondary)
@@ -123,7 +138,11 @@ struct RootView: View {
             detailContent
         }
         .sheet(isPresented: $showingNewService) {
-            ServiceEditorView(service: nil) { store.addService($0) }
+            ServiceEditorView(service: nil) { service in
+                try store.addService(service)
+                clearFilters()
+                selection = .service(service.id)
+            }
         }
         .sheet(item: $groupingService) { service in
             ServiceGroupEditor(service: service, currentGroup: preferences.group(for: service.id) ?? "", existingGroups: preferences.groupNames) {
@@ -135,6 +154,12 @@ struct RootView: View {
         } message: { Text(store.lastError ?? "未知错误") }
         .task {
             if selection == nil, let first = store.services.first { selection = .service(first.id) }
+        }
+        .onChange(of: store.services.map(\.id)) { previous, current in
+            for id in previous where !current.contains(id) { preferences.setGroup("", for: id) }
+            if case .service(let id) = selection, !current.contains(id) {
+                selection = current.first.map(SidebarSelection.service)
+            }
         }
         .onChange(of: store.endpoints) { old, new in
             let reconciled = ServiceListIndex.reconcile(selection, old: old, new: new)
@@ -174,7 +199,6 @@ struct RootView: View {
             }
             Text(resultsSummary)
                 .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-            Text("右键服务可设置分组").font(.caption2).foregroundStyle(.tertiary)
         }
         .padding(12)
     }
@@ -206,7 +230,7 @@ struct RootView: View {
 
     private func serviceRow(_ service: ManagedService) -> some View {
         let state = store.runtimeStates[service.id] ?? .stopped
-        let ports = Set(index.relatedEndpoints(for: service, state: state).map(\.port) + (service.expectedPort.map { [$0] } ?? [])).sorted()
+        let ports = Set(index.relatedEndpoints(for: service, state: state).map(\.port)).sorted()
         return ServiceSidebarRow(service: service, state: state, ports: ports)
             .tag(SidebarSelection.service(service.id))
             .contextMenu { serviceContextMenu(service) }
@@ -239,7 +263,14 @@ struct RootView: View {
                 DockerContainerDetailView(container: container).id(container)
             } else { ContentUnavailableView("容器不存在", systemImage: "shippingbox") }
         case .lmStudio: LMStudioLauncherView()
-        case nil: ContentUnavailableView("选择一个服务或端口", systemImage: "network")
+        case nil:
+            ContentUnavailableView {
+                Label("选择服务或端口", systemImage: "network")
+            } description: {
+                Text("从侧边栏查看监听地址，或添加常用项目的启动命令。")
+            } actions: {
+                Button("添加服务") { showingNewService = true }.buttonStyle(.borderedProminent)
+            }
         }
     }
 
@@ -266,7 +297,7 @@ struct RootView: View {
             .disabled(state.isActive && !state.isRunning)
         }
         Button("在浏览器中打开") { Task { await store.openService(service) } }
-            .disabled(!state.isRunning)
+            .disabled(!store.canOpenService(service))
     }
 
     private var errorBinding: Binding<Bool> {
@@ -281,22 +312,25 @@ private struct ServiceSidebarRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Circle()
-                .fill(state.isPaused ? Color.yellow : (state.isManaged ? Color.green : (state.externalProcessID != nil ? Color.orange : Color.secondary.opacity(0.45))))
-                .frame(width: 8, height: 8)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(service.name).lineLimit(1)
-                Text(state.label)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                if !ports.isEmpty {
-                    Text(ports.map { ":\($0)" }.joined(separator: ", "))
-                        .font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+            Image(systemName: state.symbol).foregroundStyle(state.tint)
+                .frame(width: 16).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    Text(service.name).lineLimit(1)
+                    Spacer(minLength: 2)
+                    if let port = ports.first {
+                        Text(":\(String(port))" + (ports.count > 1 ? " +\(ports.count - 1)" : ""))
+                            .font(.caption.monospaced().weight(.medium)).fixedSize()
+                    } else if let port = service.expectedPort {
+                        Text(":\(String(port))").font(.caption.monospaced()).foregroundStyle(.secondary)
+                            .help("预期端口").fixedSize()
+                    }
                 }
+                Text(state.isRunning && ports.isEmpty ? "等待监听端口" : state.label)
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
-            Spacer(minLength: 0)
         }
+        .padding(.vertical, 2)
         .help("\(service.name) · \(state.label) · \(ports.map(String.init).joined(separator: ", "))")
     }
 }

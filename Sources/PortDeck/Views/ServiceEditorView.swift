@@ -4,8 +4,9 @@ import SwiftUI
 struct ServiceEditorView: View {
     @Environment(\.dismiss) private var dismiss
     private let originalID: UUID
-    private let onSave: (ManagedService) -> Void
+    private let onSave: (ManagedService) throws -> Void
 
+    @State private var saveError: String?
     @State private var name: String
     @State private var workingDirectory: String
     @State private var executable: String
@@ -18,7 +19,7 @@ struct ServiceEditorView: View {
     @State private var importMessage: String?
     @State private var importSucceeded = false
 
-    init(service: ManagedService?, onSave: @escaping (ManagedService) -> Void) {
+    init(service: ManagedService?, onSave: @escaping (ManagedService) throws -> Void) {
         let service = service ?? ManagedService(
             name: "",
             workingDirectory: FileManager.default.homeDirectoryForCurrentUser.path,
@@ -161,29 +162,43 @@ struct ServiceEditorView: View {
             Divider()
 
             HStack {
+                if let message = validationMessage ?? saveError {
+                    Label(message, systemImage: "exclamationmark.circle")
+                        .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Spacer()
                 Button("取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button("保存") {
-                    onSave(makeService())
-                    dismiss()
+                    do {
+                        try onSave(makeService())
+                        dismiss()
+                    } catch {
+                        saveError = "保存失败：\(error.localizedDescription)"
+                    }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(!isValid)
+                .disabled(validationMessage != nil)
             }
             .padding()
         }
-        .frame(width: 620, height: 720)
+        .frame(width: 600, height: 610)
     }
 
-    private var isValid: Bool {
-        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              !workingDirectory.isEmpty,
-              !executable.isEmpty else { return false }
-        guard FileManager.default.fileExists(atPath: workingDirectory) else { return false }
-        if expectedPortText.isEmpty { return true }
-        guard let port = Int(expectedPortText) else { return false }
-        return (1...65_535).contains(port)
+    private var validationMessage: String? {
+        guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "请填写服务名称" }
+        guard !executable.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "请填写可执行文件" }
+        guard workingDirectory.hasPrefix("/"),
+              LocalServiceLaunchFileSystem().isReadableAndSearchableDirectory(workingDirectory) else {
+            return "请选择可访问的工作目录"
+        }
+        if !expectedPortText.isEmpty {
+            guard let port = Int(expectedPortText), (1...65_535).contains(port) else {
+                return "端口应为 1 到 65535，留空可自动发现"
+            }
+        }
+        return environment.error
     }
 
     private func makeService() -> ManagedService {
@@ -193,7 +208,7 @@ struct ServiceEditorView: View {
             workingDirectory: workingDirectory,
             executable: executable.trimmingCharacters(in: .whitespacesAndNewlines),
             arguments: argumentsText.split(whereSeparator: \.isNewline).map(String.init),
-            environment: parseEnvironment(),
+            environment: environment.values,
             expectedPort: Int(expectedPortText),
             portLaunchMode: expectedPortText.isEmpty ? nil : portLaunchMode,
             preferredScheme: preferredScheme
@@ -209,15 +224,20 @@ struct ServiceEditorView: View {
         return options.commandPreview(for: service)
     }
 
-    private func parseEnvironment() -> [String: String] {
+    private var environment: (values: [String: String], error: String?) {
         var result: [String: String] = [:]
-        for line in environmentText.split(whereSeparator: \.isNewline) {
-            guard let separator = line.firstIndex(of: "=") else { continue }
-            let key = String(line[..<separator]).trimmingCharacters(in: .whitespaces)
-            let value = String(line[line.index(after: separator)...])
-            if !key.isEmpty { result[key] = value }
+        for (index, line) in environmentText.components(separatedBy: "\n").enumerated() {
+            if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
+            let parts = line.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard parts.count == 2, let first = parts.first,
+                  !first.trimmingCharacters(in: .whitespaces).isEmpty else {
+                return (result, "环境变量第 \(index + 1) 行应为 KEY=VALUE")
+            }
+            let key = first.trimmingCharacters(in: .whitespaces)
+            guard result[key] == nil else { return (result, "环境变量第 \(index + 1) 行的名称重复") }
+            result[key] = String(parts[1])
         }
-        return result
+        return (result, nil)
     }
 
     private func importLaunchSteps(_ value: String) {

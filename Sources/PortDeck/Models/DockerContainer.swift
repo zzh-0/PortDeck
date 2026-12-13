@@ -41,6 +41,11 @@ struct DockerPortMapping: Identifiable, Hashable {
         "\(hostAddress)|\(hostPort)|\(containerPort)|\(transport)"
     }
 
+    var hostEndpoint: ListeningEndpoint {
+        ListeningEndpoint(processID: 0, processName: "Docker", address: hostAddress, port: hostPort,
+                          ipVersion: hostAddress.contains(":") ? .ipv6 : .ipv4)
+    }
+
     var mappingLabel: String {
         ":\(hostPort) -> :\(containerPort)/\(transport)"
     }

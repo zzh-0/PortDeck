@@ -3,6 +3,20 @@ import Testing
 @testable import PortDeck
 
 @Suite struct LsofPortScannerTests {
+    @Test func wildcardListeners_preserveBothAddressFamilies() throws {
+        let fixture = "p123\0cnode\0\nf1\0tIPv4\0n*:8080\0\nf2\0tIPv6\0n*:8080\0\nf3\0n*:9090\0\n"
+        let endpoints = try LsofPortScanner.parse(fixture, strict: true)
+        #expect(endpoints.count == 3)
+        #expect(endpoints.first { $0.address == "::" }?.ipVersion == .ipv6)
+        #expect(endpoints.first { $0.port == 8080 && $0.address == "*" }?.ipVersion == .ipv4)
+        #expect(endpoints.first { $0.port == 9090 }?.ipVersion == .unknown)
+    }
+
+    @Test func partialSnapshot_cannotBeUsedToApproveALaunch() {
+        let fixture = "p123\0cnode\0\nf1\0n*:8080\0\nf2\0n*:invalid\0\n"
+        #expect(throws: PortScanError.self) { try LsofPortScanner.parse(fixture, strict: true) }
+    }
+
     @Test func parse_mixedListeners_returnsStructuredEndpoints() {
         let fixture = "p123\0cnode\0\nf10\0n127.0.0.1:3000\0\nf11\0n[::1]:3000\0\np456\0c开发服务\0\nf8\0n*:8080\0\n"
 

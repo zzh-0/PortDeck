@@ -63,7 +63,7 @@ import Testing
         case .servicePort:
             var changed = fixture.service
             changed.expectedPort = 4001
-            fixture.store.updateService(changed)
+            try fixture.store.updateService(changed)
         }
         await fixture.store.controlExternalService(request)
 

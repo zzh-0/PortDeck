@@ -6,6 +6,7 @@ struct ServiceLogView: View {
     let service: ManagedService
 
     @State private var selectedRunID: UUID?
+    @State private var history: (id: UUID, text: String)?
     @State private var showingClearWarning = false
     @State private var wrapsLines = true
     @State private var followingOutput = true
@@ -19,8 +20,15 @@ struct ServiceLogView: View {
         runs.first { $0.id == selectedRunID } ?? runs.first
     }
 
+    private var content: String {
+        guard let run = selectedRun else { return "" }
+        if run.outcome == .running { return store.logs[service.id] ?? "" }
+        return history?.id == run.id ? history?.text ?? "" : ""
+    }
+
     var body: some View {
-        let content = selectedRun.map { store.logContent(for: $0) } ?? ""
+        let content = self.content
+        let output = selectedRun?.outputBody(from: content) ?? ""
 
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
@@ -108,7 +116,7 @@ struct ServiceLogView: View {
                 }
 
                 TerminalLogOutput(
-                    content: content.isEmpty ? emptyMessage : content,
+                    content: output.isEmpty ? emptyMessage : output,
                     runID: selectedRun?.id,
                     wrapsLines: wrapsLines,
                     scrollToEndRequest: scrollToEndRequest,
@@ -154,7 +162,18 @@ struct ServiceLogView: View {
         }
         .onAppear { selectLatestRunIfNeeded() }
         .onChange(of: service.id) { _, _ in selectedRunID = runs.first?.id }
-        .onChange(of: runs.map(\.id)) { _, _ in selectLatestRunIfNeeded() }
+        .onChange(of: runs.map(\.id)) { previous, current in
+            // Follow a new run only when the user was viewing the latest run.
+            if selectedRunID == previous.first || !current.contains(where: { $0 == selectedRunID }) {
+                selectedRunID = current.first
+            }
+        }
+        .task(id: selectedRun) {
+            history = nil
+            guard let run = selectedRun, run.outcome != .running else { return }
+            let text = await store.savedLogContent(for: run)
+            if !Task.isCancelled { history = (run.id, text) }
+        }
         .confirmationDialog(
             "清理 \(service.name) 的历史日志？",
             isPresented: $showingClearWarning,
@@ -173,7 +192,9 @@ struct ServiceLogView: View {
         if selectedRun == nil, store.serviceLogNotice(for: service.id) != nil {
             return "未采集此进程的输出。通过 PortDeck 启动的新运行会在这里记录日志。"
         }
-        return selectedRun == nil ? "尚无运行日志。启动服务后会在这里保留历史记录。" : "这次运行暂无输出。"
+        guard let run = selectedRun else { return "尚无运行日志。启动服务后会在这里保留历史记录。" }
+        if run.outcome == .running { return "正在等待服务输出…" }
+        return history?.id == run.id ? "这次运行暂无输出。" : "正在读取历史日志…"
     }
 
     private var canReceiveOutput: Bool {
@@ -196,7 +217,7 @@ struct ServiceLogView: View {
 
     private var selectedRunBinding: Binding<UUID> {
         Binding(
-            get: { selectedRunID ?? runs.first?.id ?? service.id },
+            get: { selectedRun?.id ?? service.id },
             set: { selectedRunID = $0 }
         )
     }

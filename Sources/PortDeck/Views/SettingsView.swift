@@ -24,7 +24,7 @@ struct SettingsView: View {
             Section("端口扫描") {
                 LabeledContent("范围", value: "TCP LISTEN")
                 LabeledContent("刷新间隔", value: "2 秒")
-                Text("PortDeck 使用 netstat 快照扫描并只更新发生变化的结果，不读取其他 App 的文件数据。macOS 没有公开接口可订阅所有应用的端口变化。")
+                Text("优先使用 netstat，未发现监听端口或执行失败时自动改用 lsof。扫描失败会保留上次结果并重试。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

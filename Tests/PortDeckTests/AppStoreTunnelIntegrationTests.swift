@@ -27,6 +27,7 @@ import Testing
         let manager = TunnelStoreDeferredManager()
         let fixture = try TunnelStoreFixture(manager: manager, gateProbe: true)
         defer { fixture.cleanup() }
+        fixture.store.runtimeStates[fixture.service.id] = .running(pid: 765_432)
         let starting = Task { await fixture.store.startTunnel(for: fixture.service) }
         try await eventually { await fixture.probe.isWaiting }
         fixture.store.stopTunnel(for: fixture.service.id)
@@ -42,6 +43,7 @@ import Testing
         let manager = TunnelStoreDeferredManager()
         let fixture = try TunnelStoreFixture(manager: manager)
         defer { fixture.cleanup() }
+        fixture.store.runtimeStates[fixture.service.id] = .running(pid: 765_432)
         let oldStart = Task { await fixture.store.startTunnel(for: fixture.service) }
         try await eventually { manager.startCount == 1 }
         fixture.store.stopTunnel(for: fixture.service.id)

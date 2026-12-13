@@ -8,28 +8,17 @@ struct LsofPortScanner: PortScanning {
     }
 
     func scan() async throws -> [ListeningEndpoint] {
-        try await Task.detached(priority: .utility) {
-            let process = Process()
-            let output = Pipe()
-            let errors = Pipe()
-
-            process.executableURL = executableURL
-            process.arguments = ["-nP", "+c", "0", "-iTCP", "-sTCP:LISTEN", "-F0pcn"]
-            process.standardOutput = output
-            process.standardError = errors
-
-            try process.run()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            let errorData = errors.fileHandleForReading.readDataToEndOfFile()
-            process.waitUntilExit()
-
-            guard process.terminationStatus == 0 else {
-                let message = String(decoding: errorData, as: UTF8.self)
-                throw PortScanError.commandFailed(message.isEmpty ? "lsof 执行失败" : message)
-            }
-
-            return Self.parse(data: data)
-        }.value
+        let result = try await LocalCommandOutput.run(
+            executableURL: executableURL,
+            arguments: ["-nP", "+c", "0", "-iTCP", "-sTCP:LISTEN", "-F0pcnt"]
+        )
+        // lsof exits with 1 and no diagnostics when the filter matches nothing.
+        if result.status == 1, result.stdout.isEmpty, result.stderr.isEmpty { return [] }
+        guard result.status == 0 else {
+            let message = String(decoding: result.stderr.prefix(2048), as: UTF8.self)
+            throw PortScanError.commandFailed(message.isEmpty ? "lsof 执行失败" : message)
+        }
+        return try Self.parse(String(decoding: result.stdout, as: UTF8.self), strict: true)
     }
 
     static func parse(data: Data) -> [ListeningEndpoint] {
@@ -37,8 +26,13 @@ struct LsofPortScanner: PortScanning {
     }
 
     static func parse(_ output: String) -> [ListeningEndpoint] {
+        (try? parse(output, strict: false)) ?? []
+    }
+
+    static func parse(_ output: String, strict: Bool) throws -> [ListeningEndpoint] {
         let normalized = output.replacingOccurrences(of: "\0", with: "\n")
         var currentPID: Int32?
+        var family = IPVersion.unknown
         var currentName = "未知进程"
         var endpoints: [ListeningEndpoint] = []
         var seen = Set<String>()
@@ -52,11 +46,18 @@ struct LsofPortScanner: PortScanning {
             case "p":
                 currentPID = Int32(value)
                 currentName = "未知进程"
+                family = .unknown
+            case "f":
+                family = .unknown
+            case "t":
+                family = IPVersion(rawValue: value) ?? .unknown
             case "c":
                 currentName = value.isEmpty ? "未知进程" : value
             case "n":
-                guard let pid = currentPID,
-                      let parsed = parseAddress(value) else { continue }
+                guard let pid = currentPID, pid > 0, let parsed = parseAddress(value, family: family) else {
+                    if strict { throw PortScanError.commandFailed("lsof 返回了不完整的监听地址") }
+                    continue
+                }
                 let endpoint = ListeningEndpoint(
                     processID: pid,
                     processName: currentName,
@@ -73,6 +74,9 @@ struct LsofPortScanner: PortScanning {
             }
         }
 
+        if strict && endpoints.isEmpty {
+            throw PortScanError.commandFailed("无法识别 lsof 的监听端口输出")
+        }
         return endpoints.sorted {
             if $0.port != $1.port { return $0.port < $1.port }
             if $0.processName != $1.processName { return $0.processName < $1.processName }
@@ -80,7 +84,7 @@ struct LsofPortScanner: PortScanning {
         }
     }
 
-    private static func parseAddress(_ rawValue: String) -> (address: String, port: Int, version: IPVersion)? {
+    private static func parseAddress(_ rawValue: String, family: IPVersion) -> (address: String, port: Int, version: IPVersion)? {
         let value = rawValue.replacingOccurrences(of: " (LISTEN)", with: "")
 
         if value.hasPrefix("["),
@@ -99,14 +103,15 @@ struct LsofPortScanner: PortScanning {
 
         let address = String(value[..<separator])
         let version: IPVersion
-        if address.contains(":" ) {
+        if address.contains(":") {
             version = .ipv6
         } else if address == "*" {
-            version = .unknown
+            return (family == .ipv6 ? "::" : "*", port, family)
         } else {
             version = .ipv4
         }
-        return (address.isEmpty ? "*" : address, port, version)
+        guard !address.isEmpty else { return nil }
+        return (address, port, version)
     }
 }
 

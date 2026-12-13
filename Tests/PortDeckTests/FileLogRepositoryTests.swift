@@ -3,6 +3,23 @@ import Testing
 @testable import PortDeck
 
 @Suite struct FileLogRepositoryTests {
+    @Test func liveTail_handlesSplitUnicodeAndLineLimit() {
+        var text = "法"
+        text.appendLiveOutput(String(repeating: "a", count: 1_024 * 1_024 - 1))
+        #expect(text.utf8.count == 1_024 * 1_024 - 1)
+        #expect(!text.contains("�"))
+        text.appendLiveOutput("\n" + (0...2_000).map(String.init).joined(separator: "\n"))
+        #expect(text.hasPrefix("1\n2\n"))
+        #expect(text.hasSuffix("2000"))
+    }
+
+    @Test func displayBody_removesOnlyOneMatchingCommandHeader() {
+        let run = ServiceLogRun(id: UUID(), serviceID: UUID(), startedAt: Date(), outcome: .running, command: "npm start")
+        #expect(run.outputBody(from: "$ npm start\n$ npm start\nready") == "$ npm start\nready")
+        #expect(run.outputBody(from: "$ other\nready") == "$ other\nready")
+        #expect(run.outputBody(from: "$ npm start\n") == "")
+    }
+
     @Test func runLifecycle_persistsContentAndOutcome() throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

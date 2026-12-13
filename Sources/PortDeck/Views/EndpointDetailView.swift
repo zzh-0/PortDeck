@@ -53,19 +53,7 @@ struct EndpointDetailView: View {
                 GroupBox("此进程的全部监听地址（\(relatedEndpoints.count)）") {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(relatedEndpoints) { item in
-                            HStack(alignment: .top, spacing: 12) {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text("\(item.address.contains(":") ? "[\(item.address)]" : item.address):\(String(item.port))")
-                                        .font(.body.monospaced()).textSelection(.enabled)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                    Text("\(item.ipVersion.rawValue) · \(item.exposureLabel)")
-                                        .font(.caption)
-                                        .foregroundStyle(item.isLoopback ? Color.secondary : Color.orange)
-                                }
-                                Spacer(minLength: 4)
-                                Button("打开") { Task { await store.openEndpoint(item) } }
-                                    .help("在默认浏览器中打开端口 \(item.port)")
-                            }
+                            ListenerRow(endpoint: item, canOpen: true)
                             if item.id != relatedEndpoints.last?.id { Divider() }
                         }
                     }
@@ -114,11 +102,13 @@ struct EndpointDetailView: View {
             BrowserOpenMenu { browserID in
                 Task { await store.openEndpoint(endpoint, browserID: browserID) }
             }
+            .disabled(endpoint.localSocketAddress == nil || store.scanError != nil)
         } else {
             BrowserOpenMenu { browserID in
                 Task { await store.openEndpoint(endpoint, browserID: browserID) }
             }
             .buttonStyle(.borderedProminent)
+            .disabled(endpoint.localSocketAddress == nil || store.scanError != nil)
         }
 
         Button(role: .destructive) {

@@ -82,8 +82,11 @@ struct EndpointProcessGroup: Identifiable {
 struct ServiceListIndex {
     let endpoints: [ListeningEndpoint]
 
-    var processGroups: [EndpointProcessGroup] {
-        Dictionary(grouping: endpoints.filter { $0.managedServiceID == nil }, by: \.processID)
+    let processGroups: [EndpointProcessGroup]
+
+    init(endpoints: [ListeningEndpoint]) {
+        self.endpoints = endpoints
+        processGroups = Dictionary(grouping: endpoints.filter { $0.managedServiceID == nil }, by: \.processID)
             .map { pid, endpoints in
                 EndpointProcessGroup(processID: pid, endpoints: endpoints.sorted {
                     if $0.port != $1.port { return $0.port < $1.port }
@@ -91,7 +94,7 @@ struct ServiceListIndex {
                 })
             }
             .sorted {
-                if $0.ports.first != $1.ports.first { return ($0.ports.first ?? 0) < ($1.ports.first ?? 0) }
+                if $0.endpoints[0].port != $1.endpoints[0].port { return $0.endpoints[0].port < $1.endpoints[0].port }
                 return $0.processID < $1.processID
             }
     }
@@ -167,7 +170,7 @@ struct ServiceListIndex {
 
     func matches(_ query: String, service: ManagedService, state: ServiceRuntimeState, group: String? = nil) -> Bool {
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return true }
-        var fields = [service.name, service.executable, group ?? ""]
+        var fields = [service.name, service.executable, service.workingDirectory, group ?? ""]
         if let port = service.expectedPort { fields.append(":\(port)") }
         if case .running(let pid) = state { fields.append("PID \(pid)") }
         if let pid = state.externalProcessID { fields.append("PID \(pid)") }

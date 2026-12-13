@@ -164,14 +164,15 @@ import Testing
             return Int32(text) != nil
         }
         let descendantPID = try #require(Int32(String(contentsOf: descendantPIDFile)))
-        descendantIdentity = try #require(ProcessLogCapture.Identity.read(descendantPID))
+        let verifiedDescendant = try #require(ProcessLogCapture.Identity.read(descendantPID))
+        descendantIdentity = verifiedDescendant
 
         // The descendant holds stdout open until explicitly released. Completion
         // must not depend on it exiting, even if the test task is scheduled late.
         try await waitUntil { events.terminated }
         #expect(events.text == "rootTail")
         #expect(events.status == 0)
-        #expect(descendantIdentity?.isCurrent == true)
+        #expect(verifiedDescendant.isCurrent)
         #expect(!FileManager.default.fileExists(atPath: marker.path))
         try Data().write(to: release)
         try await waitUntil { (try? String(contentsOf: marker)) == "survived" }

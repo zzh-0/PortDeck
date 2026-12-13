@@ -98,7 +98,7 @@ struct DockerContainerDetailView: View {
                                     mapping.exposureLabel == "仅本机" ? Color.secondary : Color.orange
                                 )
                             Spacer()
-                            if mapping.transport.lowercased() == "tcp" && container.isRunning {
+                            if mapping.transport.lowercased() == "tcp" && container.isRunning && mapping.hostEndpoint.localSocketAddress != nil {
                                 BrowserOpenMenu { browserID in
                                     Task { await store.openDockerPort(mapping, browserID: browserID) }
                                 }

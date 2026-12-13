@@ -7,7 +7,10 @@ import Observation
 @Observable
 final class AppStore {
     var services: [ManagedService] = []
-    var endpoints: [ListeningEndpoint] = []
+    var endpoints: [ListeningEndpoint] = [] {
+        didSet { serviceIndex = ServiceListIndex(endpoints: endpoints) }
+    }
+    private(set) var serviceIndex = ServiceListIndex(endpoints: [])
     var runtimeStates: [UUID: ServiceRuntimeState] = [:]
     var logs: [UUID: String] = [:]
     var logRuns: [UUID: [ServiceLogRun]] = [:]
@@ -19,6 +22,10 @@ final class AppStore {
     var ollamaPulls: [String: OllamaPullProgress] = [:]
     var ollamaChatText = ""
     var lastError: String?
+    private(set) var scanError: String?
+    private(set) var hasScanned = false
+    @ObservationIgnored private var dockerRefreshID: UUID?
+    @ObservationIgnored private var dockerMonitoringTask: Task<Void, Never>?
     private(set) var recoveredServiceIDs: Set<UUID> = []
     private(set) var isPreparingToQuit = false
 
@@ -33,6 +40,7 @@ final class AppStore {
     @ObservationIgnored private let dockerManager: DockerManaging
     @ObservationIgnored private let ollamaManager: OllamaManaging
     @ObservationIgnored private let tunnelManager: TunnelManaging
+    @ObservationIgnored private var configurationUnavailable = false
     @ObservationIgnored private let repository: ServiceRepository
     @ObservationIgnored private let logRepository: LogRepository
     @ObservationIgnored private var monitoringTask: Task<Void, Never>?
@@ -47,7 +55,7 @@ final class AppStore {
     @ObservationIgnored private var tunnelStartTasks: [UUID: Task<TunnelSession, Error>] = [:]
 
     init(
-        scanner: PortScanning = NetstatPortScanner(),
+        scanner: PortScanning = DefaultPortScanner(),
         processSupervisor: ProcessSupervising = DefaultProcessSupervisor(),
         externalProcessController: ExternalProcessControlling = DefaultExternalProcessController(),
         launchValidator: any ServiceLaunchValidating = DefaultServiceLaunchValidator(),
@@ -80,9 +88,14 @@ final class AppStore {
         ])
 
         do {
-            services = try repository.load()
+            let loaded = try repository.load()
+            guard Set(loaded.map(\.id)).count == loaded.count else {
+                throw ConfigurationError.duplicateID
+            }
+            services = loaded
         } catch {
-            lastError = "无法读取服务配置：\(error.localizedDescription)"
+            configurationUnavailable = true
+            lastError = "无法读取服务配置，已暂停写入。请检查 services.json 并重新打开应用。\n\(error.localizedDescription)"
         }
         runtimeStates = Dictionary(uniqueKeysWithValues: services.map { ($0.id, .stopped) })
         for service in services {
@@ -92,7 +105,7 @@ final class AppStore {
                 lastError = "无法读取 \(service.name) 的历史日志：\(error.localizedDescription)"
             }
         }
-        restoreRunningProcesses()
+        if !configurationUnavailable { restoreRunningProcesses() }
     }
 
     var hasRunningServices: Bool {
@@ -174,21 +187,26 @@ final class AppStore {
     func startMonitoring() {
         guard monitoringTask == nil else { return }
         monitoringTask = Task { [weak self] in
-            var cycle = 0
-            while !Task.isCancelled {
+            while !Task.isCancelled, self != nil {
                 self?.refreshTunnelSessions()
                 await self?.refreshEndpoints()
-                if cycle.isMultiple(of: 5) { await self?.refreshDockerContainers() }
-                cycle += 1
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                try? await Task.sleep(for: .seconds(2))
+            }
+        }
+        // A slow Docker daemon must not block port changes or tunnel status.
+        dockerMonitoringTask = Task { [weak self] in
+            while !Task.isCancelled, self != nil {
+                await self?.refreshDockerContainers()
+                try? await Task.sleep(for: .seconds(10))
             }
         }
     }
 
     func refreshAll() async {
         refreshTunnelSessions()
+        async let docker: Void = refreshDockerContainers()
         await refreshEndpoints()
-        await refreshDockerContainers()
+        await docker
     }
 
     func refreshOllama() async {
@@ -249,27 +267,35 @@ final class AppStore {
     }
 
     func refreshDockerContainers() async {
+        guard dockerRuntimeState != .starting else { return }
+        let refreshID = UUID()
+        dockerRefreshID = refreshID
         guard dockerManager.isAvailable else {
-            dockerRuntimeState = .cliMissing
-            dockerContainers = []
+            if dockerRuntimeState != .cliMissing { dockerRuntimeState = .cliMissing }
+            if !dockerContainers.isEmpty { dockerContainers = [] }
             return
         }
         do {
             let containers = try await dockerManager.listContainers()
+            guard dockerRefreshID == refreshID else { return }
             if dockerContainers != containers {
                 dockerContainers = containers
             }
-            dockerRuntimeState = .running
-        } catch DockerError.runtimeUnavailable {
-            dockerRuntimeState = .stopped
-            dockerContainers = []
+            if dockerRuntimeState != .running { dockerRuntimeState = .running }
         } catch {
-            dockerRuntimeState = .failed(error.localizedDescription)
+            guard dockerRefreshID == refreshID else { return }
+            if case DockerError.runtimeUnavailable = error {
+                if dockerRuntimeState != .stopped { dockerRuntimeState = .stopped }
+                if !dockerContainers.isEmpty { dockerContainers = [] }
+            } else {
+                dockerRuntimeState = .failed(error.localizedDescription)
+            }
         }
     }
 
     func startDockerDesktop() async {
         guard dockerRuntimeState != .starting else { return }
+        dockerRefreshID = nil
         dockerRuntimeState = .starting
 
         do {
@@ -299,6 +325,8 @@ final class AppStore {
 
         do {
             var scanned = try await scanner.scan()
+            if scanError != nil { scanError = nil }
+            if !hasScanned { hasScanned = true }
             var ownership: [Int32: UUID] = [:]
             for service in services {
                 for pid in processSupervisor.processIDs(for: service.id) {
@@ -318,20 +346,28 @@ final class AppStore {
                 endpoints = scanned
             }
         } catch {
-            lastError = "端口扫描失败：\(error.localizedDescription)"
+            // Keep the last good snapshot. Background retries must not reopen a modal.
+            let message = error.localizedDescription
+            if scanError != message { scanError = message }
         }
     }
 
-    func addService(_ service: ManagedService) {
-        services.append(service)
+    func addService(_ service: ManagedService) throws {
+        guard self.service(withID: service.id) == nil else { throw ConfigurationError.duplicateID }
+        try saveServices(services + [service])
         runtimeStates[service.id] = .stopped
-        persistServices()
     }
 
-    func updateService(_ service: ManagedService) {
-        guard let index = services.firstIndex(where: { $0.id == service.id }) else { return }
-        services[index] = service
-        persistServices()
+    func updateService(_ service: ManagedService) throws {
+        guard let index = services.firstIndex(where: { $0.id == service.id }) else {
+            throw ConfigurationError.missingService
+        }
+        var updated = services
+        updated[index] = service
+        try saveServices(updated)
+        if !(runtimeStates[service.id]?.isActive ?? false) {
+            runtimeStates[service.id] = .stopped
+        }
     }
 
     func removeService(_ service: ManagedService) {
@@ -339,8 +375,21 @@ final class AppStore {
             lastError = "请先停止服务，再删除配置。"
             return
         }
+        guard self.service(withID: service.id) == service else {
+            lastError = "服务配置已改变，请重新选择后再删除。"
+            return
+        }
         stopTunnel(for: service.id)
-        services.removeAll { $0.id == service.id }
+        guard tunnels[service.id]?.processID == nil else {
+            lastError = "公网分享尚未关闭，请先关闭分享再删除。"
+            return
+        }
+        do {
+            try saveServices(services.filter { $0.id != service.id })
+        } catch {
+            lastError = "无法删除服务配置：\(error.localizedDescription)"
+            return
+        }
         runtimeStates.removeValue(forKey: service.id)
         logs.removeValue(forKey: service.id)
         logRuns.removeValue(forKey: service.id)
@@ -349,8 +398,11 @@ final class AppStore {
         externalIdentities.removeValue(forKey: service.id)
         recoveredServiceIDs.remove(service.id)
         persistProcessRecords()
-        _ = try? logRepository.clearRuns(serviceID: service.id, keeping: nil)
-        persistServices()
+        do {
+            _ = try logRepository.clearRuns(serviceID: service.id, keeping: nil)
+        } catch {
+            lastError = "服务已删除，但历史日志清理失败：\(error.localizedDescription)"
+        }
     }
 
     func startService(_ service: ManagedService) {
@@ -529,6 +581,11 @@ final class AppStore {
         }
     }
 
+    func canOpenService(_ service: ManagedService) -> Bool {
+        scanError == nil && runtimeStates[service.id]?.isRunning == true
+            && endpoints(for: service.id).contains { $0.localSocketAddress != nil }
+    }
+
     func openService(_ service: ManagedService, browserID: String? = nil) async {
         guard let url = await localURL(for: service) else {
             lastError = "没有检测到可打开的 HTTP/HTTPS 端口。"
@@ -538,7 +595,11 @@ final class AppStore {
     }
 
     func openEndpoint(_ endpoint: ListeningEndpoint, browserID: String? = nil) async {
-        guard let url = await httpProbe.probe(port: endpoint.port, preferredScheme: .automatic) else {
+        let service = endpoint.managedServiceID.flatMap(service(withID:))
+        guard scanError == nil, endpoints.contains(endpoint),
+              service.map(canOpenService) ?? true,
+              let url = await httpProbe.probe(endpoint: endpoint, preferredScheme: service?.preferredScheme ?? .automatic),
+              scanError == nil, endpoints.contains(endpoint), service.map(canOpenService) ?? true else {
             lastError = "端口 \(endpoint.port) 没有响应 HTTP/HTTPS 请求。"
             return
         }
@@ -580,7 +641,7 @@ final class AppStore {
 
     func openDockerPort(_ mapping: DockerPortMapping, browserID: String? = nil) async {
         guard mapping.transport.lowercased() == "tcp",
-              let url = await httpProbe.probe(port: mapping.hostPort, preferredScheme: .automatic) else {
+              let url = await httpProbe.probe(endpoint: mapping.hostEndpoint, preferredScheme: .automatic) else {
             lastError = "Docker 宿主端口 \(mapping.hostPort) 没有响应 HTTP/HTTPS 请求。"
             return
         }
@@ -834,7 +895,8 @@ final class AppStore {
             if let record = processRecords[service.id], recoveredServiceIDs.contains(service.id) {
                 if let snapshot = verifiedExternalSnapshot(service: service, processID: record.processID),
                    snapshot.identity == record.identity {
-                    runtimeStates[service.id] = snapshot.isPaused ? .pausedExternally(pid: record.processID) : .runningExternally(pid: record.processID)
+                    let state: ServiceRuntimeState = snapshot.isPaused ? .pausedExternally(pid: record.processID) : .runningExternally(pid: record.processID)
+                    if runtimeStates[service.id] != state { runtimeStates[service.id] = state }
                     claimed.insert(record.processID)
                     for index in scanned.indices where scanned[index].processID == record.processID {
                         scanned[index].managedServiceID = service.id
@@ -854,7 +916,7 @@ final class AppStore {
             }
             let candidates = scanned.filter { $0.port == port }
             let pids = Set(candidates.map(\.processID))
-            guard let pid = pids.first else {
+            guard let pid = pids.min() else {
                 externalIdentities.removeValue(forKey: service.id)
                 if runtimeStates[service.id]?.externalProcessID != nil { runtimeStates[service.id] = .stopped }
                 if case .portOccupied = runtimeStates[service.id] { runtimeStates[service.id] = .stopped }
@@ -863,7 +925,8 @@ final class AppStore {
             guard pids.count == 1, ownership[pid] == nil, !claimed.contains(pid),
                   let snapshot = verifiedExternalSnapshot(service: service, processID: pid) else {
                 externalIdentities.removeValue(forKey: service.id)
-                runtimeStates[service.id] = .portOccupied(port: port, pid: pid)
+                let conflict = ServiceRuntimeState.portOccupied(port: port, pid: pid)
+                if runtimeStates[service.id] != conflict { runtimeStates[service.id] = conflict }
                 continue
             }
             externalIdentities[service.id] = snapshot.identity
@@ -880,17 +943,15 @@ final class AppStore {
         dockerContainers.first { $0.id == id }
     }
 
-    func logContent(for run: ServiceLogRun) -> String {
-        if currentLogRunIDs[run.serviceID] == run.id,
-           runtimeStates[run.serviceID]?.isActive == true,
-           let liveContent = logs[run.serviceID] {
-            return liveContent
-        }
-        do {
-            return try logRepository.content(serviceID: run.serviceID, runID: run.id)
-        } catch {
-            return "[PortDeck] 无法读取这次运行的日志：\(error.localizedDescription)"
-        }
+    func savedLogContent(for run: ServiceLogRun) async -> String {
+        let repository = logRepository
+        return await Task.detached(priority: .userInitiated) {
+            do {
+                return try repository.content(serviceID: run.serviceID, runID: run.id)
+            } catch {
+                return "[PortDeck] 无法读取这次运行的日志：\(error.localizedDescription)"
+            }
+        }.value
     }
 
     func clearLogHistory(for serviceID: UUID) {
@@ -919,11 +980,17 @@ final class AppStore {
     }
 
     private func localURL(for service: ManagedService) async -> URL? {
-        let ports = endpoints(for: service.id).map(\.port)
-
-        var seen = Set<Int>()
-        for port in ports where seen.insert(port).inserted {
-            if let url = await httpProbe.probe(port: port, preferredScheme: service.preferredScheme) {
+        guard canOpenService(service) else { return nil }
+        let candidates = endpoints(for: service.id)
+        let ordered = candidates.filter { $0.port == service.expectedPort }
+            + candidates.filter { $0.port != service.expectedPort }
+        var seen = Set<String>()
+        for endpoint in ordered {
+            guard let address = endpoint.localSocketAddress, seen.insert(address).inserted else { continue }
+            guard !Task.isCancelled, canOpenService(service), endpoints.contains(endpoint) else { return nil }
+            if let url = await httpProbe.probe(endpoint: endpoint, preferredScheme: service.preferredScheme) {
+                guard !Task.isCancelled, canOpenService(service), endpoints.contains(endpoint),
+                      self.service(withID: service.id) == service else { return nil }
                 return url
             }
         }
@@ -932,13 +999,7 @@ final class AppStore {
 
     private func appendLog(_ text: String, for serviceID: UUID, runID: UUID, launchID: UUID) {
         if activeLaunchIDs[serviceID] == launchID {
-            logs[serviceID, default: ""] += text
-            let lines = logs[serviceID, default: ""].split(separator: "\n", omittingEmptySubsequences: false)
-            if lines.count > 2_000 { logs[serviceID] = lines.suffix(2_000).joined(separator: "\n") }
-            // A single unterminated line must not bypass the live-buffer bound.
-            if let value = logs[serviceID], value.utf8.count > 1_024 * 1_024 {
-                logs[serviceID] = String(decoding: value.utf8.suffix(1_024 * 1_024), as: UTF8.self)
-            }
+            logs[serviceID, default: ""].appendLiveOutput(text)
         }
         do {
             try logRepository.append(text, serviceID: serviceID, runID: runID)
@@ -1004,11 +1065,21 @@ final class AppStore {
         }
     }
 
-    private func persistServices() {
-        do {
-            try repository.save(services)
-        } catch {
-            lastError = "无法保存服务配置：\(error.localizedDescription)"
+    private func saveServices(_ updated: [ManagedService]) throws {
+        guard !configurationUnavailable else { throw ConfigurationError.unavailable }
+        try repository.save(updated)
+        services = updated
+    }
+}
+
+private enum ConfigurationError: LocalizedError {
+    case unavailable, duplicateID, missingService
+
+    var errorDescription: String? {
+        switch self {
+        case .unavailable: "服务配置读取失败。请检查 services.json 并重新打开应用，原文件已保留。"
+        case .duplicateID: "服务标识重复，请检查 services.json。"
+        case .missingService: "该服务已删除。"
         }
     }
 }

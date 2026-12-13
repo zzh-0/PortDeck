@@ -23,6 +23,13 @@ import Testing
         #expect(mappings[0].transport == "udp")
     }
 
+    @Test func parsePorts_invalidTargetsAndRanges_doNotCreateMappings() {
+        let invalid = "127.0.0.1:9000->, *:100->/tcp, *:0->80/tcp, *:70000->80/tcp, *:80->65536/tcp"
+        #expect(DockerCLIManager.parsePorts(invalid).isEmpty)
+        let ipv6 = DockerCLIManager.parsePorts("[::]:8080->80/tcp")
+        #expect(ipv6.first?.hostEndpoint.localSocketAddress == "[::1]:8080")
+    }
+
     @Test func runtimeUnavailable_classifiesSocketConnectionErrors() {
         #expect(DockerCLIManager.isRuntimeUnavailable(
             "failed to connect to the docker API at unix:///Users/test/.docker/run/docker.sock: no such file or directory"

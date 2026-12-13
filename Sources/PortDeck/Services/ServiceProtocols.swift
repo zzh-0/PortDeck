@@ -16,6 +16,15 @@ protocol ProcessSupervising: AnyObject, Sendable {
 
 protocol HTTPProbing: Sendable {
     func probe(port: Int, preferredScheme: WebScheme) async -> URL?
+    func probe(endpoint: ListeningEndpoint, preferredScheme: WebScheme) async -> URL?
+}
+
+extension HTTPProbing {
+    // Older adapters only know how to probe the default IPv4 loopback.
+    func probe(endpoint: ListeningEndpoint, preferredScheme: WebScheme) async -> URL? {
+        guard endpoint.localSocketAddress == "127.0.0.1:\(endpoint.port)" else { return nil }
+        return await probe(port: endpoint.port, preferredScheme: preferredScheme)
+    }
 }
 
 protocol BrowserOpening: Sendable {

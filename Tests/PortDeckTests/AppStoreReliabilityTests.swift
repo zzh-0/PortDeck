@@ -61,6 +61,76 @@ import Testing
         #expect(fixture.controller.actions.isEmpty)
     }
 
+    @Test func failedSave_preservesConfigurationAndHistory() throws {
+        let fixture = try ReliabilityFixture()
+        defer { fixture.clean() }
+        let store = AppStore(repository: ReadOnlyServices(service: fixture.service), logRepository: fixture.logs)
+        let run = try fixture.logs.beginRun(serviceID: fixture.service.id, command: "fixture")
+        try fixture.logs.append("retained", serviceID: fixture.service.id, runID: run.id)
+        var changed = fixture.service
+        changed.name = "Changed"
+        #expect(throws: (any Error).self) { try store.updateService(changed) }
+        changed.id = UUID()
+        #expect(throws: (any Error).self) { try store.addService(changed) }
+        store.removeService(fixture.service)
+        #expect(store.services == [fixture.service])
+        #expect(store.lastError?.contains("无法删除") == true)
+        #expect(try fixture.logs.content(serviceID: fixture.service.id, runID: run.id) == "retained")
+    }
+
+    @Test func duplicateIDs_doNotCrashOrOverwriteConfiguration() throws {
+        let fixture = try ReliabilityFixture()
+        defer { fixture.clean() }
+        let repo = JSONServiceRepository(fileURL: fixture.root.appendingPathComponent("services.json"))
+        let initial = [fixture.service, fixture.service]
+        try repo.save(initial)
+        let store = AppStore(repository: repo, logRepository: fixture.logs)
+        #expect(store.services.isEmpty)
+        #expect(store.lastError?.contains("重复") == true)
+        #expect(throws: (any Error).self) { try store.addService(fixture.service) }
+        #expect(try repo.load() == initial)
+    }
+
+    @Test func failedRefresh_keepsSnapshotDisablesOpenAndRecoversWithoutModal() async throws {
+        let fixture = try ReliabilityFixture()
+        defer { fixture.clean() }
+        await fixture.scanner.replace([fixture.endpoint])
+        await fixture.store.refreshEndpoints()
+        let snapshot = fixture.store.endpoints
+        #expect(fixture.store.canOpenService(fixture.service))
+        await fixture.scanner.fail()
+        await fixture.store.refreshEndpoints()
+        #expect(fixture.store.endpoints == snapshot)
+        #expect(fixture.store.scanError != nil)
+        #expect(fixture.store.lastError == nil)
+        #expect(!fixture.store.canOpenService(fixture.service))
+        await fixture.scanner.replace([fixture.endpoint])
+        await fixture.store.refreshEndpoints()
+        #expect(fixture.store.scanError == nil)
+        #expect(fixture.store.canOpenService(fixture.service))
+    }
+
+    @Test func expectedPort_isOpenedBeforeLowerAuxiliaryPort() async throws {
+        let fixture = try ReliabilityFixture()
+        defer { fixture.clean() }
+        let browser = RecordingBrowser()
+        let store = AppStore(httpProbe: AcceptingProbe(), browserOpener: browser,
+                             repository: fixture.repository, logRepository: fixture.logs)
+        let service = fixture.service
+        store.runtimeStates[service.id] = .running(pid: ReliabilityFixture.pid)
+        store.endpoints = [3000, 4000].map {
+            ListeningEndpoint(processID: ReliabilityFixture.pid, processName: "fixture", address: "127.0.0.1",
+                              port: $0, ipVersion: .ipv4, managedServiceID: service.id)
+        }
+        await store.openService(service)
+        #expect(browser.opened == [4000])
+        await store.openEndpoint(store.endpoints[0])
+        #expect(browser.opened == [4000, 3000])
+        store.runtimeStates[service.id] = .pausedExternally(pid: ReliabilityFixture.pid)
+        await store.openService(service)
+        #expect(browser.opened == [4000, 3000])
+    }
+
     @Test func stalePortSnapshot_cannotBypassFreshLaunchConflictCheck() async throws {
         let fixture = try ReliabilityFixture()
         defer { fixture.clean() }
@@ -104,7 +174,7 @@ import Testing
         #expect(fixture.store.runtimeStates[service.id] == .runningExternally(pid: ReliabilityFixture.pid))
         #expect(!fixture.store.hasManagedRunningServices)
         #expect(run.outcome == .interrupted)
-        #expect(fixture.store.logContent(for: run) == "before app closed\n")
+        #expect(await fixture.store.savedLogContent(for: run) == "before app closed\n")
         #expect(fixture.store.serviceLogNotice(for: service.id)?.contains("无法重新接入") == true)
         let request = try #require(await fixture.store.prepareExternalServiceControl(service, action: .pause))
         #expect(request.port == nil)
@@ -248,7 +318,7 @@ private struct ReliabilityMatcher: ServiceProcessMatching {
 private actor ReliabilityScanner: PortScanning {
     var endpoints: [ListeningEndpoint] = []
     var shouldFail = false
-    func replace(_ endpoints: [ListeningEndpoint]) { self.endpoints = endpoints }
+    func replace(_ endpoints: [ListeningEndpoint]) { self.endpoints = endpoints; shouldFail = false }
     func fail() { shouldFail = true }
     func scan() async throws -> [ListeningEndpoint] {
         if shouldFail { throw CocoaError(.fileReadNoPermission) }
@@ -312,4 +382,26 @@ private final class ReliabilitySupervisor: ProcessSupervising, @unchecked Sendab
         let value = lock.withLock { running = false; return runs[run] }
         value.termination(0)
     }
+}
+
+private struct AcceptingProbe: HTTPProbing {
+    func probe(port: Int, preferredScheme: WebScheme) async -> URL? {
+        URL(string: "http://127.0.0.1:\(port)")
+    }
+}
+
+private final class RecordingBrowser: BrowserOpening, @unchecked Sendable {
+    private let lock = NSLock()
+    private var ports: [Int] = []
+    var opened: [Int] { lock.withLock { ports } }
+    func availableBrowsers() -> [BrowserOption] { [] }
+    func open(_ url: URL, preferredBrowserID: String) async throws {
+        if let port = url.port { lock.withLock { ports.append(port) } }
+    }
+}
+
+private struct ReadOnlyServices: ServiceRepository {
+    let service: ManagedService
+    func load() throws -> [ManagedService] { [service] }
+    func save(_ services: [ManagedService]) throws { throw CocoaError(.fileWriteNoPermission) }
 }

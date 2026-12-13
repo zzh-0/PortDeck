@@ -16,13 +16,17 @@ protocol ServiceLaunchFileSystem: Sendable {
     func isReadableAndSearchableDirectory(_ path: String) -> Bool
     func isExecutableFile(_ path: String) -> Bool
     func shebang(at path: String) -> [String]?
+    func defaultNodeBin() -> String?
 }
 
 extension ServiceLaunchFileSystem {
     func shebang(at path: String) -> [String]? { nil }
+    func defaultNodeBin() -> String? { nil }
 }
 
 struct LocalServiceLaunchFileSystem: ServiceLaunchFileSystem {
+    var nvmDirectory = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".nvm")
+
     func isDirectory(_ path: String) -> Bool {
         var directory: ObjCBool = false
         return FileManager.default.fileExists(atPath: path, isDirectory: &directory) && directory.boolValue
@@ -42,6 +46,60 @@ struct LocalServiceLaunchFileSystem: ServiceLaunchFileSystem {
         guard let bytes = try? handle.read(upToCount: 4096), bytes.starts(with: [35, 33]),
               let firstLine = String(bytes: bytes.prefix(while: { $0 != 10 }), encoding: .utf8) else { return nil }
         return firstLine.dropFirst(2).split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\r" }).map(String.init)
+    }
+
+    // Finder does not run nvm's shell setup. Read the user's default alias only,
+    // never a project's .nvmrc or an executable shell profile.
+    func defaultNodeBin() -> String? {
+        let versions = nvmDirectory.appendingPathComponent("versions/node")
+        guard let prefix = defaultNodeVersion(),
+              let entries = try? FileManager.default.contentsOfDirectory(atPath: versions.path) else { return nil }
+        let candidates = entries.filter { name in
+            guard name.hasPrefix("v"), let numbers = Self.versionComponents(String(name.dropFirst())) else { return false }
+            return numbers.count == 3 && numbers.starts(with: prefix)
+        }
+        guard let version = candidates.max(by: { $0.compare($1, options: .numeric) == .orderedAscending }) else {
+            return nil
+        }
+        let bin = versions.appendingPathComponent(version).appendingPathComponent("bin")
+        let canonicalRoot = nvmDirectory.resolvingSymlinksInPath()
+        guard !bin.path.contains(":"), isReadableAndSearchableDirectory(bin.path),
+              bin.resolvingSymlinksInPath().path == canonicalRoot.appendingPathComponent("versions/node/\(version)/bin").path,
+              isExecutableFile(bin.appendingPathComponent("node").path) else { return nil }
+        return bin.path
+    }
+
+    private func defaultNodeVersion() -> [Int]? {
+        let aliases = nvmDirectory.appendingPathComponent("alias")
+        var alias = "default"
+        // nvm typically maps default -> lts/* -> lts/<name> -> vX.Y.Z.
+        for _ in 0..<8 {
+            let file = aliases.appendingPathComponent(alias)
+            guard let attributes = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
+                  attributes.isRegularFile == true, let size = attributes.fileSize, size <= 256,
+                  let text = try? String(contentsOf: file, encoding: .utf8) else { return nil }
+            let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if value == "node" || value == "stable" { return [] }
+            if let numbers = Self.versionComponents(value.hasPrefix("v") ? String(value.dropFirst()) : value) {
+                return numbers
+            }
+            let name = value.hasPrefix("lts/") ? value.dropFirst(4) : value[...]
+            let validName = !name.isEmpty && name.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+            guard value == "lts/*" || validName else { return nil }
+            alias = value
+        }
+        return nil
+    }
+
+    private static func versionComponents(_ text: String) -> [Int]? {
+        let parts = text.split(separator: ".", omittingEmptySubsequences: false)
+        guard (1...3).contains(parts.count) else { return nil }
+        var components: [Int] = []
+        for part in parts {
+            guard let number = Int(part), String(number) == part, number >= 0 else { return nil }
+            components.append(number)
+        }
+        return components
     }
 }
 
@@ -78,12 +136,30 @@ enum ServiceLaunchResolution {
               service.environment.allSatisfy({ !$0.key.isEmpty && !$0.key.contains("=") && !$0.key.utf8.contains(0) && !$0.value.utf8.contains(0) }) else {
             throw ServiceLaunchValidationError.invalidCommand
         }
-        let environment = environment(for: service.environment, inherited: inheritedEnvironment, fileSystem: fileSystem)
-        let executable = try resolveExecutable(service.executable, directory: directory, environment: environment, fileSystem: fileSystem)
+        var environment = environment(for: service.environment, inherited: inheritedEnvironment, fileSystem: fileSystem)
+        func find(_ command: String) throws -> URL {
+            try resolveExecutable(command, directory: directory, environment: environment, fileSystem: fileSystem)
+        }
+        func resolveCommand(_ command: String) throws -> URL {
+            do {
+                return try find(command)
+            } catch {
+                // Keep explicit PATH and existing toolchains authoritative. In particular,
+                // do not pair nvm's npm with another installation's node via its shebang.
+                guard service.environment["PATH"] == nil,
+                      ["node", "npm", "npx", "corepack", "pnpm", "yarn"].contains(command),
+                      command == "node" || (try? find("node")) == nil,
+                      let bin = fileSystem.defaultNodeBin() else { throw error }
+                let path = environment["PATH"] ?? ""
+                environment["PATH"] = path.isEmpty ? bin : path + ":" + bin
+                return try find(command)
+            }
+        }
+        let executable = try resolveCommand(service.executable)
         // /usr/bin/env is an explicit interpreter dispatcher, not a shell.
         var interpreter = executable
         if executable.path == "/usr/bin/env", let command = service.arguments.first, !command.hasPrefix("-"), !command.contains("=") {
-            interpreter = try resolveExecutable(command, directory: directory, environment: environment, fileSystem: fileSystem)
+            interpreter = try resolveCommand(command)
         }
         if let shebang = fileSystem.shebang(at: executable.path) {
             guard let command = shebang.first else { throw ServiceLaunchValidationError.invalidCommand }
@@ -91,7 +167,7 @@ enum ServiceLaunchResolution {
             interpreter = try resolveExecutable(path(command, relativeTo: directory).path, directory: directory, environment: environment, fileSystem: fileSystem)
             if interpreter.path == "/usr/bin/env", let command = shebang.dropFirst().first,
                !command.hasPrefix("-"), !command.contains("=") {
-                interpreter = try resolveExecutable(command, directory: directory, environment: environment, fileSystem: fileSystem)
+                interpreter = try resolveCommand(command)
             }
         }
 

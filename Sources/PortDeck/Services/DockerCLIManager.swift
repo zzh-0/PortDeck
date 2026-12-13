@@ -85,14 +85,14 @@ struct DockerCLIManager: DockerManaging {
             let hostPart = String(mapping[..<arrowRange.lowerBound])
             let containerPart = String(mapping[arrowRange.upperBound...])
             guard let hostSeparator = hostPart.lastIndex(of: ":"),
-                  let hostPort = Int(hostPart[hostPart.index(after: hostSeparator)...]) else {
+                  let hostPort = Int(hostPart[hostPart.index(after: hostSeparator)...]), (1...65535).contains(hostPort) else {
                 return nil
             }
 
             let normalizedHost = String(hostPart[..<hostSeparator])
                 .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-            let containerPieces = containerPart.split(separator: "/", maxSplits: 1)
-            guard let containerPort = Int(containerPieces[0]) else { return nil }
+            let containerPieces = containerPart.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
+            guard let first = containerPieces.first, let containerPort = Int(first), (1...65535).contains(containerPort) else { return nil }
 
             return DockerPortMapping(
                 hostAddress: normalizedHost,
@@ -128,38 +128,17 @@ struct DockerCLIManager: DockerManaging {
     private func run(_ arguments: [String]) async throws -> String {
         guard let executableURL else { throw DockerError.notInstalled }
 
-        return try await withCheckedThrowingContinuation { continuation in
-            let process = Process()
-            let outputPipe = Pipe()
-            let errorPipe = Pipe()
-            process.executableURL = executableURL
-            process.arguments = arguments
-            process.standardOutput = outputPipe
-            process.standardError = errorPipe
-            process.terminationHandler = { process in
-                let output = outputPipe.fileHandleForReading.readDataToEndOfFile()
-                let error = errorPipe.fileHandleForReading.readDataToEndOfFile()
-                if process.terminationStatus == 0 {
-                    continuation.resume(returning: String(decoding: output, as: UTF8.self))
-                } else {
-                    let message = String(decoding: error, as: UTF8.self)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    if Self.isRuntimeUnavailable(message) {
-                        continuation.resume(throwing: DockerError.runtimeUnavailable)
-                    } else {
-                        continuation.resume(throwing: DockerError.commandFailed(
-                            message.isEmpty ? "docker 退出码：\(process.terminationStatus)" : message
-                        ))
-                    }
-                }
-            }
-
-            do {
-                try process.run()
-            } catch {
-                continuation.resume(throwing: error)
-            }
+        let result = try await LocalCommandOutput.run(
+            executableURL: executableURL, arguments: arguments,
+            timeout: arguments.first == "ps" ? .seconds(5) : .seconds(30)
+        )
+        guard result.status == 0 else {
+            let message = String(decoding: result.stderr, as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if Self.isRuntimeUnavailable(message) { throw DockerError.runtimeUnavailable }
+            throw DockerError.commandFailed(message.isEmpty ? "docker 退出码：\(result.status)" : message)
         }
+        return String(decoding: result.stdout, as: UTF8.self)
     }
 
     static func isRuntimeUnavailable(_ message: String) -> Bool {
