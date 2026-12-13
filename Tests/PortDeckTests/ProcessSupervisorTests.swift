@@ -3,7 +3,9 @@ import Foundation
 import Testing
 @testable import PortDeck
 
-@Suite struct ProcessSupervisorTests {
+// RelayFixture waits synchronously for swiftc. Keep parallel compilers from
+// occupying every test worker while other suites drain process pipes.
+@Suite(.serialized) struct ProcessSupervisorTests {
     @Test func missingEntrypoint_refusesBeforeSpawningAnotherApplication() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("PortDeck-Entry-Guard-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
