@@ -1,141 +1,168 @@
-# PortDeck
+<p align="center">
+  <img src="Sources/PortDeck/Resources/Assets.xcassets/AppIcon.appiconset/icon-128.png" width="84" alt="">
+</p>
+<h1 align="center">PortDeck</h1>
+<p align="center">在 Mac 上集中管理本地网页和服务。查端口、启动项目、打开网页、查看日志，都在一个窗口里。</p>
+<p align="center">
+  <a href="#使用指南">使用指南</a> · <a href="docs/images/service-detail.png">界面预览</a> · <a href="#下载与安装">下载与安装</a>
+</p>
 
-PortDeck 是原生 macOS 端口与本地开发服务管理器，将 TCP 监听端口、项目进程、运行日志、浏览器访问和临时公网分享集中到主窗口与菜单栏中。
+## 使用指南
 
-当前版本：**v0.2.0** · macOS 14+ · Apple Silicon
+PortDeck 主要用于这些事情：
+
+- **找端口**　查看哪个程序占用了端口，以及它监听的地址和其他端口。
+- **管服务**　保存项目启动命令，之后直接启动、停止或重启。
+- **开网页**　从服务或监听端口直接用浏览器打开本机网页。
+- **看日志**　查看当前输出和历史运行记录，排查启动失败。
+- **做扩展操作**　按需管理 Docker，查看 Ollama 和 LM Studio，或创建临时公开链接。
+
+### 查出谁占用了端口
+
+启动项目时提示「端口 3000 已被占用」？打开 PortDeck 就能查，无需先添加项目。
+
+1. 按 **⌘F**，输入 `3000`。也可以搜索程序名、项目目录或进程编号（PID）。
+2. 选中结果，查看程序名称、监听地址，以及同一程序占用的其他 TCP 端口。
+3. 如果要释放端口，优先在原程序里停止服务。也可以在「发现的进程」中点击「终止进程」，确认程序和关联端口后再操作。**这会影响整个进程，未保存的内容可能丢失。**
+
+### 保存启动命令，下次一键运行
+
+把常用项目添加到「我的服务」，以后就不用每次打开终端、切换目录、重新输入命令。
+
+1. 点击工具栏的 **＋**，在「快速导入」中粘贴启动步骤。把下面的 `/path/to/project` 换成项目目录，第二行换成平时使用的启动命令。
+
+   ```sh
+   cd /path/to/project
+   npm run dev
+   ```
+
+2. PortDeck 会自动填写启动配置。核对名称和工作目录，点击「保存」。
+3. 在「我的服务」中选中项目，点击「启动」。运行后可以直接「重启」或「停止」。
+
+**启动端口怎么填？** 不确定就留空，PortDeck 会自动查找。如果命令已经指定端口，可以填入相同的端口号，将「端口传递方式」设为「仅用于检测」。
+
+### 打开网页或复制地址
+
+- **打开项目首页**　网页就绪后，点击服务顶部的浏览器按钮。展开旁边的菜单，可以只为这一次选择其他浏览器。
+- **打开指定端口**　如果一个项目同时提供前台和后台，在「监听端口」中找到对应的一行，点击「打开」或复制图标。
+- **更改默认浏览器**　进入「设置 → 浏览器」，在「默认打开浏览器」中选择常用浏览器。
+
+### 查看实时日志，排查启动失败
+
+选中由 PortDeck 启动的服务，在「运行日志」中查看输出。展开「运行记录」，按时间切换到出错的那次启动。
+
+向上滚动或选中文字时，日志会暂停自动滚动。点击「回到底部」继续跟随新输出。右上角的复制按钮可以复制当前日志。
+
+<p align="center">
+  <img src="docs/images/run-logs.png" width="680" alt="运行日志示例，显示网站启动命令、本机地址和访问记录">
+  <br>
+  <sub>运行日志 · 演示数据</sub>
+</p>
+
+### 更多功能
+
+<details>
+<summary><strong>整理服务列表</strong> · 按项目分组，按运行状态筛选</summary>
+
+1. 右键点击已保存的服务，选择「移到分组 → 新建或编辑分组…」。
+2. 输入分组名，例如「个人网站」，点击「保存」。其他服务可以直接移入这个分组。
+3. 在侧边栏顶部将「全部状态」切换为「运行中」或「已停止 / 失败」，快速缩小范围。
+
+</details>
+
+<details>
+<summary><strong>从菜单栏启停服务</strong> · 退出应用时保留运行</summary>
+
+1. 点击 Mac 菜单栏中的 PortDeck 图标，选择项目旁的「启动」或「停止」。菜单列出前 8 个已保存的服务，其他项目可从「打开 PortDeck」进入主窗口查看。
+2. 想让服务在退出后继续运行，选择「退出 PortDeck」，再点击「保留服务并退出」。
+
+重新打开后，PortDeck 会尝试识别保留的服务。旧日志仍可查看，但无法继续接收这次运行的新日志。退出会关闭全部公网分享。
+
+</details>
+
+<details>
+<summary><strong>暂停、继续或停止从终端启动的服务</strong></summary>
+
+1. 在「我的服务」中添加或编辑这个项目，填写与终端一致的工作目录、启动命令和实际使用的端口。
+2. 保存后，PortDeck 会核对正在运行的程序。显示「外部运行」时，点击「暂停」并核对确认框中的程序和端口。
+3. 要恢复运行，点击「继续」。要释放端口，点击「停止」并等待程序退出。
+
+**暂停仍会占用端口**，同一进程上的其他服务也会暂停，已有公网分享会关闭。
+
+</details>
+
+<details>
+<summary><strong>临时分享本地网页</strong> · 生成和关闭公开链接</summary>
+
+**任何拿到链接的人都能访问，流量会经过 Cloudflare。** 请只分享可以公开的测试页面，避免分享管理后台或含有私人数据的服务。
+
+1. 安装 [cloudflared](https://developers.cloudflare.com/tunnel/downloads/)，确认本地网页能正常打开。
+2. 在服务详情中展开「公网分享」，点击「创建公开链接」并确认。生成地址后，点击复制图标。
+3. 演示结束后点击「关闭分享」。本地服务会继续运行。如果提示关闭失败，请点击「重试关闭分享」，在关闭成功前链接可能仍然有效。
+
+</details>
+
+<details>
+<summary><strong>管理 Docker 容器</strong> · 启停容器，打开容器里的网页</summary>
+
+1. 启动 Docker Desktop，确认 Docker 当前连接的是你要操作的主机。
+2. 在侧边栏「Docker 容器」中选中容器，点击「启动容器」或「停止容器」。
+3. 要打开网页，在运行中容器的「已发布端口」里点击浏览器按钮。只有发布到 Mac 且本机可访问的网页端口才能打开。
+
+Docker 默认显示。可以在「设置 → 侧边栏显示」中隐藏入口，隐藏不会停止容器。
+
+</details>
+
+<details>
+<summary><strong>使用 Ollama 和 LM Studio</strong> · 下载模型，查看本地服务端口</summary>
+
+这两个入口默认隐藏。先安装需要的应用，再到「设置 → 侧边栏显示」开启对应选项。
+
+- **Ollama**　启动 Ollama，在侧边栏选中它的 `11434` 端口。进入「Ollama 模型管理」，点击「刷新模型」查看本机模型，或输入模型名称后点击「下载」。
+- **LM Studio**　在侧边栏选中「打开 LM Studio」，点击同名按钮。到 LM Studio 中启动本地服务器，再回到 PortDeck 查看监听地址和端口。
+
+</details>
 
 ## 下载与安装
 
-无需编译源码，可从 [GitHub Releases](https://github.com/zzh-0/PortDeck/releases) 下载 DMG。
+**[下载 PortDeck v0.2.0（DMG）](https://github.com/zzh-0/PortDeck/releases/download/v0.2.0/PortDeck-0.2.0-arm64.dmg)** · [更新说明](https://github.com/zzh-0/PortDeck/releases/tag/v0.2.0)
 
-| 文件 | 用途 |
-| --- | --- |
-| [PortDeck-0.2.0-arm64.dmg](https://github.com/zzh-0/PortDeck/releases/download/v0.2.0/PortDeck-0.2.0-arm64.dmg) | Apple Silicon（M 系列芯片）安装包 |
-| [PortDeck-0.2.0-arm64.dmg.sha256](https://github.com/zzh-0/PortDeck/releases/download/v0.2.0/PortDeck-0.2.0-arm64.dmg.sha256) | SHA-256 校验文件 |
+支持搭载 **Apple M 系列芯片** 的 Mac，需要 **macOS 14 或更高版本**。
 
-1. 更新前正常退出 PortDeck，并按提示选择如何处理仍在运行的服务。
-2. 打开 DMG，将 `PortDeck.app` 拖入 `Applications`，更新时按系统提示替换旧版。
-3. 从“应用程序”打开 PortDeck，再推出磁盘映像。已有服务配置和偏好会保留。
+1. 打开下载的 DMG，将 **PortDeck** 拖入「应用程序」文件夹。如果已安装旧版，请先退出旧版，再拖入并选择「替换」。
+2. 从「应用程序」打开 PortDeck。更新后，已有服务配置会保留。
 
-当前安装包使用 **ad-hoc 签名，未进行 Apple 公证**。通过网络下载后，macOS 可能提示无法验证开发者或 App。确认下载来源可信后，可在首次打开受阻后前往“系统设置 > 隐私与安全性”，按系统提示选择“仍要打开”；详见 [Apple 官方说明](https://support.apple.com/zh-cn/102445)。
+**首次打开被拦截？** PortDeck 尚未经过 Apple 公证。如果 macOS 提示无法验证开发者，请先确认下载来源可信，再按 [Apple 的说明](https://support.apple.com/zh-cn/102445) 前往「系统设置 → 隐私与安全性」，选择「仍要打开」。
 
-需要校验下载完整性时，将 DMG 和 `.sha256` 放在同一目录，在该目录执行：
+<details>
+<summary><strong>如何校验安装包？</strong></summary>
 
-```bash
+将 [SHA-256 校验文件](https://github.com/zzh-0/PortDeck/releases/download/v0.2.0/PortDeck-0.2.0-arm64.dmg.sha256) 和 DMG 放在同一文件夹，在该目录打开终端并运行以下命令。显示 `OK` 表示文件与校验值一致。
+
+```sh
 shasum -a 256 -c PortDeck-0.2.0-arm64.dmg.sha256
 ```
 
-目前仅提供 Apple Silicon 安装包，未提供 Intel 构建。
+</details>
 
-## 功能与范围
+## 常见问题
 
-- 自动刷新 TCP LISTEN 端口，显示地址、PID、进程与局域网暴露提示，关联由 PortDeck 启动的进程树。
-- 保存工作目录、可执行文件、参数、环境变量与预期端口，启动、停止和重启服务，查看每次运行的历史日志。
-- 对配置端口上已经运行的外部进程，经确认后暂停、继续或停止。
-- 探测本地 HTTP/HTTPS 服务，选择浏览器打开。
-- 使用本机 Docker CLI 查看容器及已发布的 TCP 端口，启动或停止容器；入口默认显示，可在设置中隐藏。
-- 连接本机 Ollama，查看、拉取、删除模型并进行流式测试对话；识别 LM Studio 监听项并打开其桌面应用。两者默认隐藏，可在设置中开启。
-- 使用本机 `cloudflared` 创建 Cloudflare Quick Tunnel 临时公开链接。
+<details>
+<summary><strong>项目在终端里能启动，在 PortDeck 里找不到命令怎么办？</strong></summary>
 
-目前仅支持 macOS 和 TCP；不包含 UDP 扫描、自动提权、强制终止、固定公网域名、应用内分享鉴权、自动更新或 Mac App Store 分发。
+确认项目依赖已安装，并在「编辑」中检查工作目录。如果使用虚拟环境或特定版本的工具，请在「可执行文件」中填写完整路径。快速导入支持一条 `cd` 和一条启动命令，不支持管道或重定向。
 
-服务列表支持按名称、工作目录、进程、端口和 PID 搜索、按状态筛选及自定义分组。分组保存在本机偏好中；同进程的多个监听地址和端口会在列表聚合，详情保留完整信息。日志面板提供终端式等宽输出、换行与横向浏览、历史记录切换和滚动跟随；选择文本或向上翻阅时暂停自动跟随。
+</details>
 
-## 界面预览
+<details>
+<summary><strong>配置和日志存在哪里？</strong></summary>
 
-以下截图来自独立预览版本，服务、路径和日志均为演示数据。
+在 Finder 中按 **⇧⌘G**，输入 `~/Library/Application Support/PortDeck/`。服务配置保存在 `services.json`，历史日志在 `Logs/`。备份前请先退出 PortDeck。
 
-**服务详情 · 浅色**
+配置和日志未加密，可能包含密钥、命令参数和个人路径。分享前请移除敏感信息。删除服务也会删除它的历史日志。
 
-![PortDeck 服务详情，展示示例启动配置、监听端口和运行日志](docs/images/service-detail.png)
+</details>
 
-**运行日志 · 深色**
+---
 
-![PortDeck 深色日志面板，展示示例输出、运行记录和滚动跟随](docs/images/run-logs.png)
-
-## 系统要求
-
-- **运行应用**：macOS 14 或更高版本。
-- **可选组件**：公开分享需要 [cloudflared](https://developers.cloudflare.com/tunnel/downloads/)；容器管理需要 Docker CLI 与正在运行的兼容运行时；模型管理需要已启动的 Ollama 或已安装的 LM Studio。PortDeck 不会自动安装这些组件。
-
-## 使用服务
-
-1. 点击工具栏加号，填写结构化配置；也可粘贴工作目录与单条启动命令：
-
-   ```bash
-   cd /path/to/project
-   python3 server.py
-   ```
-
-   文本会解析为字段，再通过 `Process` 启动，不作为 Shell 脚本执行。不支持管道、重定向、命令替换或复合命令。
-2. 配置预期端口及传递方式：`PORT` 环境变量、`--port` 参数或仅探测。参数和环境变量中的 `{port}` 会替换为端口号。
-3. 服务开始监听后，点击浏览器按钮打开网页。PortDeck 优先检查预期端口，也可以在监听列表中单独打开某个端口或复制本机地址。在“设置 > 浏览器”中可更改默认浏览器。初始选择 Chrome，不可用时回退到系统默认浏览器。
-4. 停止受管服务前确认影响范围；退出应用时按提示选择如何处理仍在运行的服务。
-
-启动前会检查工作目录、可执行文件、明确配置的解释器或虚拟环境，并重新扫描端口冲突；不会自动安装依赖。
-
-从 Finder/Dock 启动时，应用会补充常见 Homebrew 和 `~/.pyenv` 路径。若未配置 `PATH` 且找不到 Node 工具，还会尝试使用 `~/.nvm` 中已安装的默认版本。项目使用虚拟环境或特定运行时时，建议填写可执行文件的绝对路径，避免依赖交互式 Shell 的初始化配置。
-
-### 外部运行的服务
-
-预期端口被占用时，PortDeck 会结合工作目录、可执行文件、参数和进程身份核验归属；证据充分时显示“外部运行”，否则显示“端口被其他进程占用”，避免误认或重复启动。对经核验的外部进程，以下操作都需要确认：
-
-- **暂停**：挂起整个监听进程，同一进程提供的其他端口也会暂停，端口仍被占用；已有公开分享会关闭。
-- **继续**：恢复暂停的进程。暂停状态从系统读取。
-- **停止**：发送普通终止信号；暂停进程会在收到终止信号后恢复以处理退出，不自动强制结束。IDE 或其他进程管理器可能将其重新拉起。
-
-确认框显示进程与关联端口，执行前重新核对 PID、启动时间和配置端口，拒绝控制其他用户的进程、受保护进程或 PortDeck 自身。操作只作用于所选监听进程，不扩展至其父进程、子进程或进程组。原进程的命令、环境和日志不会自动接管；停止后如需由 PortDeck 启动，仍使用保存的服务配置。“停止全部受管服务”和退出处理只针对 PortDeck 启动的服务。
-
-选择“保留服务并退出”后，PortDeck 会保存 PID、内核启动时间和启动配置（环境变量值只保留摘要）。重新打开时，仅恢复身份与配置均核验通过的进程，包括没有监听端口的后台任务；恢复后的控制仍需逐项确认，不加入“停止全部受管服务”。旧日志保留，但无法重新接入该进程后续的标准输出。
-
-### Docker 与模型工具
-
-在“设置 > 侧边栏显示”中可以分别开启或隐藏 Docker、Ollama 和 LM Studio。Docker 默认显示，Ollama 和 LM Studio 默认隐藏，选择会在重新打开应用后保留。关闭开关会隐藏内置入口、自动发现的对应进程和相关计数，并清除已隐藏入口的当前选择；不会停止真实进程，也不会删除用户保存的“我的服务”或日志。搜索和状态筛选继续作用于开启显示的列表内容。
-
-Docker 管理使用当前用户的 Docker CLI 和当前 Docker context，等同于执行 `docker start` / `docker stop`。应用查找 PATH、Homebrew 与 Docker Desktop 中的 CLI；只可通过主机已发布的端口访问容器网页。Docker Desktop 已安装但未运行时，可从界面打开它；其他兼容运行时需要自行启动。PortDeck 不保存 Docker 凭据，但 Docker context 本身可能指向远程主机，执行操作前请核对当前 context。
-
-Ollama 默认连接 `http://127.0.0.1:11434`，通过本机 HTTP API 读取、拉取和删除模型，或发送测试对话；模型下载会占用 Ollama 管理的磁盘空间，并可能由 Ollama 访问模型仓库。PortDeck 不管理 Ollama 远程地址或账号。LM Studio 入口用于识别监听项与打开已安装的桌面应用。
-
-## 临时公开分享
-
-先按 [Cloudflare 安装说明](https://developers.cloudflare.com/tunnel/downloads/)安装 `cloudflared`；使用 Homebrew 的用户可执行：
-
-```bash
-brew install cloudflared
-```
-
-服务可通过本地 HTTP/HTTPS 访问后，点击“创建公开链接”并确认风险。PortDeck 启动独立的 `cloudflared` 子进程，将所选服务通过 Cloudflare 转发到临时 `trycloudflare.com` 地址。分享会产生出站网络连接，本地服务内容会经过 Cloudflare；不需要为 Quick Tunnel 登录账号或配置域名。
-
-PortDeck 当前没有配置访问鉴权，**任何拥有链接的人都能访问所分享的服务**。仅分享可公开的测试内容；开发控制台、模型 API、管理后台和含凭据的服务不应直接公开。关闭分享只向对应 Tunnel 发送普通终止信号，不会停止本地服务。若进程未按时退出，界面保留其状态并提示链接可能仍可访问，可重试关闭；不会自动强制结束。Tunnel 意外退出时，应用会清除失效链接并显示诊断。退出 PortDeck 的两种服务处理选择都会关闭全部公网分享，并取消尚在预检或创建中的启动；若分享或所选服务仍未停止，则取消退出并保留控制。
-
-[Cloudflare Quick Tunnel 官方文档](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/)说明：该服务面向开发测试，没有可用性保证，每个 Tunnel 最多支持 200 个进行中的请求，不支持 SSE，重新创建时域名会变化。PortDeck 尚未提供固定域名或鉴权配置；Cloudflare CLI 的其他能力不代表 PortDeck 已集成。
-
-## 数据与权限
-
-| 数据 | 位置与保存方式 |
-| --- | --- |
-| 服务配置 | `~/Library/Application Support/PortDeck/services.json`，JSON 明文，包含工作目录、参数与环境变量 |
-| 历史运行日志 | `~/Library/Application Support/PortDeck/Logs/`；每服务保留最近 30 次运行，每次最多 5 MiB，实时界面保留最近 2,000 行且不超过 1 MiB |
-| 服务恢复记录 | `~/Library/Application Support/PortDeck/running-processes.json`，用于重新打开应用后识别保留运行的服务 |
-| 浏览器、服务分组与侧边栏显示偏好 | macOS 本机偏好，应用域 `dev.portdeck.app` |
-
-备份配置前建议退出应用。日志面板可打开目录、复制输出或清理历史；删除服务会删除该服务的历史日志。异常中断的运行记录会在下次读取时标记为“已中断”。移除应用本身不会自动删除 Application Support 中的数据。
-
-服务配置中的环境变量、命令参数及日志可能包含密钥、请求内容与本机路径，当前不加密。分享配置或反馈问题时，请先移除其中的敏感内容。Quick Tunnel 无需 Cloudflare token，应用当前没有 Cloudflare 账号凭据管理。
-
-PortDeck 使用当前用户权限启动进程和访问工作目录，不自动请求管理员权限。`0.0.0.0`、`*`、`::` 等监听地址会标为可能在局域网可见，实际可访问性仍取决于防火墙和网络。HTTP 探测只访问本机 IPv4 或 IPv6 回环地址，不跟随重定向。仅绑定局域网地址的端口仍会列出。PortDeck 不会自动修改防火墙、监听地址或系统服务。
-
-## 从源码运行
-
-需要 Swift 6.2 或更新版本及对应 macOS SDK。先正常退出正在运行的 PortDeck，再在源码目录执行：
-
-```bash
-./script/build_and_run.sh --build-only
-open dist/PortDeck.app
-```
-
-更多构建、测试和打包说明见 [开发文档](docs/DEVELOPMENT.md)。
-
-## 许可证
-
-本项目采用 [MIT 许可证](LICENSE)。Swift Testing、SwiftSyntax 与外部工具各自遵循其上游许可证。
+[反馈问题](https://github.com/zzh-0/PortDeck/issues) · [开发文档](docs/DEVELOPMENT.md) · [MIT 许可证](LICENSE)
