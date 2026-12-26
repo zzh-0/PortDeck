@@ -10,6 +10,7 @@ struct ServiceDetailView: View {
     @State private var showingEditor = false
     @State private var showingTunnelWarning = false
     @State private var showingDeleteWarning = false
+    @State private var pendingAction: AppStore.OccupiedProcessRequest?
 
     private var state: ServiceRuntimeState {
         store.runtimeStates[service.id] ?? .stopped
@@ -75,6 +76,21 @@ struct ServiceDetailView: View {
         } message: {
             Text("会删除 PortDeck 中的服务配置和历史日志，但不会删除项目文件。")
         }
+        .alert(item: $pendingAction) { request in
+            let ports = request.ports.map(String.init).joined(separator: ", ")
+            let target = "\(request.endpoint.processName)（PID \(request.identity.processID)）监听端口 \(ports)。"
+            let action: () -> Void = { Task { await store.confirmOccupiedProcess(request) } }
+            if request.replacing {
+                return Alert(title: Text("停止占用进程并启动「\(request.service.name)」？"),
+                             message: Text(target + "将结束整个进程，所有关联端口都会受影响。端口释放后按保存的配置启动。"),
+                             primaryButton: .destructive(Text("停止占用并启动")) { action() },
+                             secondaryButton: .cancel(Text("取消")))
+            }
+            return Alert(title: Text("将这个进程接管到「\(request.service.name)」？"),
+                         message: Text(target + "请确认它属于当前项目。接管后可以控制进程，实时日志仍在原终端。"),
+                         primaryButton: .default(Text("接管服务")) { action() },
+                         secondaryButton: .cancel(Text("取消")))
+        }
     }
 
     private var header: some View {
@@ -107,7 +123,7 @@ struct ServiceDetailView: View {
         case .failed(let message):
             notice(message, symbol: "exclamationmark.triangle.fill", color: .red)
         case .portOccupied(let port, let pid):
-            notice("端口 \(port) 已由 PID \(pid) 占用。请修改启动端口，或在侧边栏搜索此进程。",
+            notice("端口 \(port) 已由 PID \(pid) 占用。请核对项目后选择接管或重新启动。",
                    symbol: "exclamationmark.triangle.fill", color: .orange)
         case .pausedExternally:
             notice("进程已暂停，端口仍被占用。继续运行后即可处理请求。", symbol: "pause.circle")
@@ -127,6 +143,11 @@ struct ServiceDetailView: View {
             .fixedSize(horizontal: false, vertical: true)
     }
 
+    private func confirmConflict(replacing: Bool) {
+        pendingAction = store.occupiedProcessRequest(service, replacing: replacing)
+        if pendingAction == nil { store.lastError = "无法核对占用进程，请刷新端口列表后重试。" }
+    }
+
     private var actionBar: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
@@ -144,7 +165,15 @@ struct ServiceDetailView: View {
 
     @ViewBuilder
     private var serviceControls: some View {
-        if state.externalProcessID != nil {
+        if case .portOccupied = state {
+            Button { confirmConflict(replacing: false) } label: {
+                Label("接管", systemImage: "link")
+            }
+            Button { confirmConflict(replacing: true) } label: {
+                Label("停止占用并启动", systemImage: "arrow.triangle.2.circlepath")
+            }
+            .buttonStyle(.borderedProminent)
+        } else if state.externalProcessID != nil {
             ExternalServiceControlButton(service: service, action: state.isPaused ? .resume : .pause)
             ExternalServiceControlButton(service: service, action: .stop)
         } else if state.isRunning {

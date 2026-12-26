@@ -48,6 +48,7 @@ final class AppStore {
     @ObservationIgnored private var currentLogRunIDs: [UUID: UUID] = [:]
     @ObservationIgnored private var processRecords: [UUID: ServiceProcessRecord] = [:]
     @ObservationIgnored private var externalIdentities: [UUID: ExternalProcessIdentity] = [:]
+    @ObservationIgnored private var adoptedServiceIDs: Set<UUID> = []
     @ObservationIgnored private var activeLaunchIDs: [UUID: UUID] = [:]
     @ObservationIgnored private var outputTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var endpointIdentities: [String: ExternalProcessIdentity] = [:]
@@ -396,6 +397,7 @@ final class AppStore {
         currentLogRunIDs.removeValue(forKey: service.id)
         processRecords.removeValue(forKey: service.id)
         externalIdentities.removeValue(forKey: service.id)
+        adoptedServiceIDs.remove(service.id)
         recoveredServiceIDs.remove(service.id)
         persistProcessRecords()
         do {
@@ -671,6 +673,85 @@ final class AppStore {
         }
     }
 
+    struct OccupiedProcessRequest: Identifiable {
+        let service: ManagedService
+        let endpoint: ListeningEndpoint
+        let identity: ExternalProcessIdentity
+        let ports: [Int]
+        let replacing: Bool
+        let id = UUID()
+    }
+
+    func occupiedProcessRequest(_ service: ManagedService, replacing: Bool) -> OccupiedProcessRequest? {
+        guard !isPreparingToQuit, scanError == nil, self.service(withID: service.id) == service,
+              case .portOccupied(let port, let pid) = runtimeStates[service.id], service.expectedPort == port,
+              let endpoint = endpoints.first(where: { $0.port == port && $0.processID == pid }),
+              let identity = endpointIdentities[endpoint.id] else { return nil }
+        return OccupiedProcessRequest(service: service, endpoint: endpoint, identity: identity,
+                                      ports: listeningPorts(pid, in: endpoints), replacing: replacing)
+    }
+
+    private func listeningPorts(_ pid: Int32, in scanned: [ListeningEndpoint]) -> [Int] {
+        Set(scanned.filter { $0.processID == pid }.map(\.port)).sorted()
+    }
+
+    func confirmOccupiedProcess(_ request: OccupiedProcessRequest) async {
+        let service = request.service
+        let pid = request.identity.processID
+        let port = request.endpoint.port
+        let launch = ServiceLaunchOptions(port: port, portMode: service.effectivePortLaunchMode).applying(to: service)
+        do {
+            if request.replacing { try launchValidator.validate(launch) }
+            let scanned = try await scanner.scan()
+            guard !isPreparingToQuit, self.service(withID: service.id) == service,
+                  runtimeStates[service.id] == .portOccupied(port: port, pid: pid),
+                  !isManagedProcess(pid), !externalIdentities.values.contains(request.identity),
+                  Set(scanned.filter { $0.port == port }.map(\.processID)) == [pid],
+                  scanned.contains(where: { $0.id == request.endpoint.id }),
+                  listeningPorts(pid, in: scanned) == request.ports,
+                  let snapshot = try? externalProcessController.snapshot(processID: pid),
+                  snapshot.identity == request.identity else {
+                lastError = "端口、进程身份或服务配置已变化，或进程已有归属。请刷新后重试。"
+                await refreshEndpoints()
+                return
+            }
+            if !request.replacing {
+                externalIdentities[service.id] = snapshot.identity
+                adoptedServiceIDs.insert(service.id)
+                processRecords[service.id] = ServiceProcessRecord(service: launch, identity: snapshot.identity)
+                persistProcessRecords()
+                runtimeStates[service.id] = snapshot.isPaused ? .pausedExternally(pid: pid) : .runningExternally(pid: pid)
+                await refreshEndpoints()
+                return
+            }
+            try externalProcessController.send(.stop, to: request.identity)
+            runtimeStates[service.id] = .stopping
+            let deadline = ContinuousClock.now + .seconds(3)
+            while ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(100))
+                let current = try await scanner.scan()
+                guard !isPreparingToQuit, self.service(withID: service.id) == service,
+                      runtimeStates[service.id] == .stopping else { return }
+                if let listener = current.first(where: { $0.port == port }) {
+                    guard listener.processID == pid,
+                          try externalProcessController.snapshot(processID: pid).identity == request.identity else {
+                        lastError = "端口已由另一个进程占用，请重新核对。"
+                        break
+                    }
+                    continue
+                }
+                runtimeStates[service.id] = .stopped
+                startService(service)
+                return
+            }
+            lastError = lastError ?? "端口 \(port) 仍被占用，请检查原服务是否已退出。"
+        } catch {
+            lastError = "处理端口 \(port) 时出错：\(error.localizedDescription)"
+        }
+        if runtimeStates[service.id] == .stopping { runtimeStates[service.id] = .stopped }
+        await refreshEndpoints()
+    }
+
     func prepareExternalServiceControl(
         _ service: ManagedService,
         action: ExternalProcessAction
@@ -687,6 +768,7 @@ final class AppStore {
                   let snapshot = verifiedExternalSnapshot(service: currentService, processID: pid),
                   snapshot.identity == identity,
                   isRecoveredProcess(service: currentService, identity: identity)
+                    || isAdoptedProcess(service: currentService, identity: identity)
                     || scanned.contains(where: { $0.port == currentService.expectedPort && $0.processID == pid }) else {
                 lastError = "启动配置、端口或进程身份已经发生变化，未执行操作。"
                 await refreshEndpoints()
@@ -717,6 +799,7 @@ final class AppStore {
                   let snapshot = verifiedExternalSnapshot(service: currentService, processID: pid),
                   snapshot.identity == request.identity,
                   isRecoveredProcess(service: currentService, identity: request.identity)
+                    || isAdoptedProcess(service: currentService, identity: request.identity)
                     || scanned.contains(where: { $0.port == request.port && $0.processID == pid }) else {
                 lastError = "服务配置、端口或进程身份已经发生变化，未执行操作。"
                 await refreshEndpoints()
@@ -735,6 +818,12 @@ final class AppStore {
                 try? await Task.sleep(nanoseconds: 400_000_000)
             }
             await refreshEndpoints()
+            if request.action == .stop, runtimeStates[request.serviceID] == .stopped {
+                processRecords.removeValue(forKey: request.serviceID)
+                externalIdentities.removeValue(forKey: request.serviceID)
+                recoveredServiceIDs.remove(request.serviceID)
+                persistProcessRecords()
+            }
         } catch {
             lastError = "外部进程\(request.action.title)失败：\(error.localizedDescription)"
             await refreshEndpoints()
@@ -747,12 +836,17 @@ final class AppStore {
         return record.identity == identity && record.matches(configuration: launch)
     }
 
+    private func isAdoptedProcess(service: ManagedService, identity: ExternalProcessIdentity) -> Bool {
+        adoptedServiceIDs.contains(service.id) && externalIdentities[service.id] == identity
+    }
+
     private func verifiedExternalSnapshot(service: ManagedService, processID: Int32) -> ExternalProcessSnapshot? {
         guard let before = try? externalProcessController.snapshot(processID: processID) else { return nil }
         if let expected = externalIdentities[service.id], expected.processID == processID, expected != before.identity {
             return nil
         }
-        if isRecoveredProcess(service: service, identity: before.identity) { return before }
+        if isRecoveredProcess(service: service, identity: before.identity)
+            || isAdoptedProcess(service: service, identity: before.identity) { return before }
         let launch = ServiceLaunchOptions(port: service.expectedPort, portMode: service.effectivePortLaunchMode).applying(to: service)
         guard processMatcher.matches(service: launch, processID: processID),
               let after = try? externalProcessController.snapshot(processID: processID), after.identity == before.identity else { return nil }
@@ -890,7 +984,7 @@ final class AppStore {
         var claimed: Set<Int32> = []
         for service in services {
             // A listener on the configured port never overrides our active launch.
-            if activeLaunchIDs[service.id] != nil { continue }
+            if activeLaunchIDs[service.id] != nil || runtimeStates[service.id] == .stopping { continue }
 
             if let record = processRecords[service.id], recoveredServiceIDs.contains(service.id) {
                 if let snapshot = verifiedExternalSnapshot(service: service, processID: record.processID),
@@ -909,6 +1003,13 @@ final class AppStore {
                 recordsChanged = true
             }
 
+            defer {
+                if adoptedServiceIDs.contains(service.id), externalIdentities[service.id] == nil {
+                    adoptedServiceIDs.remove(service.id)
+                    processRecords.removeValue(forKey: service.id)
+                    recordsChanged = true
+                }
+            }
             guard let port = service.expectedPort else {
                 externalIdentities.removeValue(forKey: service.id)
                 if runtimeStates[service.id]?.externalProcessID != nil { runtimeStates[service.id] = .stopped }

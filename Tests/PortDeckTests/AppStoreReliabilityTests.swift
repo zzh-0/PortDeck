@@ -61,6 +61,50 @@ import Testing
         #expect(fixture.controller.actions.isEmpty)
     }
 
+    @Test func adoptOccupiedPort_allowsConfirmedControlWithoutCommandMatch() async throws {
+        let fixture = try ReliabilityFixture(matches: false)
+        defer { fixture.clean() }
+        await fixture.scanner.replace([fixture.endpoint])
+        await fixture.store.refreshEndpoints()
+        #expect(fixture.store.runtimeStates[fixture.service.id] == .portOccupied(port: 4000, pid: ReliabilityFixture.pid))
+
+        let adoption = try #require(fixture.store.occupiedProcessRequest(fixture.service, replacing: false))
+        await fixture.store.confirmOccupiedProcess(adoption)
+
+        #expect(fixture.store.runtimeStates[fixture.service.id] == .runningExternally(pid: ReliabilityFixture.pid))
+        let request = try #require(await fixture.store.prepareExternalServiceControl(fixture.service, action: .pause))
+        await fixture.store.controlExternalService(request)
+        #expect(fixture.controller.actions == [.pause])
+        #expect(fixture.store.runtimeStates[fixture.service.id] == .pausedExternally(pid: ReliabilityFixture.pid))
+    }
+
+    @Test func stopOccupiedProcessAndStart_waitsForPortThenLaunchesSavedService() async throws {
+        let fixture = try ReliabilityFixture(matches: false)
+        defer { fixture.clean() }
+        await fixture.scanner.replace([fixture.endpoint])
+        await fixture.store.refreshEndpoints()
+        await fixture.scanner.clearAfterPreflight()
+
+        let replacement = try #require(fixture.store.occupiedProcessRequest(fixture.service, replacing: true))
+        await fixture.store.confirmOccupiedProcess(replacement)
+
+        #expect(fixture.controller.actions == [.stop])
+        try await eventually { fixture.supervisor.startCount == 1 }
+        #expect(fixture.supervisor.startCount == 1)
+    }
+
+    @Test func changedListenerAfterConfirmation_preventsStopAndStart() async throws {
+        let fixture = try ReliabilityFixture(matches: false)
+        defer { fixture.clean() }
+        await fixture.scanner.replace([fixture.endpoint])
+        await fixture.store.refreshEndpoints()
+        let request = try #require(fixture.store.occupiedProcessRequest(fixture.service, replacing: true))
+        await fixture.scanner.replace([])
+        await fixture.store.confirmOccupiedProcess(request)
+        #expect(fixture.controller.actions.isEmpty)
+        #expect(fixture.supervisor.startCount == 0)
+    }
+
     @Test func failedSave_preservesConfigurationAndHistory() throws {
         let fixture = try ReliabilityFixture()
         defer { fixture.clean() }
@@ -318,10 +362,16 @@ private struct ReliabilityMatcher: ServiceProcessMatching {
 private actor ReliabilityScanner: PortScanning {
     var endpoints: [ListeningEndpoint] = []
     var shouldFail = false
+    var scansBeforeClearing: Int?
     func replace(_ endpoints: [ListeningEndpoint]) { self.endpoints = endpoints; shouldFail = false }
     func fail() { shouldFail = true }
+    func clearAfterPreflight() { scansBeforeClearing = 1 }
     func scan() async throws -> [ListeningEndpoint] {
         if shouldFail { throw CocoaError(.fileReadNoPermission) }
+        if let remaining = scansBeforeClearing {
+            if remaining == 0 { endpoints = []; scansBeforeClearing = nil }
+            else { scansBeforeClearing = remaining - 1 }
+        }
         return endpoints
     }
 }
