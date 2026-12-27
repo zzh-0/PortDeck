@@ -81,13 +81,15 @@ PortDeck 主要用于这些事情：
 </details>
 
 <details>
-<summary><strong>暂停、继续或停止从终端启动的服务</strong></summary>
+<summary><strong>端口已被占用怎么办？</strong> · 接管已有服务，或停止后从 PortDeck 启动</summary>
 
-1. 在「我的服务」中添加或编辑这个项目，填写与终端一致的工作目录、启动命令和实际使用的端口。
-2. 保存后，PortDeck 会核对正在运行的程序。显示「外部运行」时，点击「暂停」并核对确认框中的程序和端口。
-3. 要恢复运行，点击「继续」。要释放端口，点击「停止」并等待程序退出。
+1. 在「我的服务」中编辑项目，填好工作目录和启动命令。把「启动端口」设为项目实际使用的端口，例如 `4173`。如果命令已指定端口，选择「仅用于检测」并保存。
+2. 如果显示「端口占用」，先核对程序名、进程编号（PID）和关联端口，再选择操作。
+   - **接管**　保留原进程，在 PortDeck 里暂停、继续或停止。实时日志仍在原来的终端里查看。
+   - **停止占用并启动**　结束占用端口的进程，等端口释放后按保存的配置启动。新的输出会显示在「运行日志」中。
+3. 如果已经显示「外部运行」，可以直接选择「暂停」「继续」或「停止」，按提示确认。
 
-**暂停仍会占用端口**，同一进程上的其他服务也会暂停，已有公网分享会关闭。
+**暂停仍会占用端口**，已有公网分享会关闭。暂停或停止会影响同一进程提供的所有服务。请先确认进程属于当前项目，保存正在处理的内容。
 
 </details>
 
@@ -125,7 +127,7 @@ Docker 默认显示。可以在「设置 → 侧边栏显示」中隐藏入口�
 
 ## 下载与安装
 
-**[下载 PortDeck v0.2.0（DMG）](https://github.com/zzh-0/PortDeck/releases/download/v0.2.0/PortDeck-0.2.0-arm64.dmg)** · [更新说明](https://github.com/zzh-0/PortDeck/releases/tag/v0.2.0)
+**[下载 PortDeck v0.2.1（DMG）](https://github.com/zzh-0/PortDeck/releases/download/v0.2.1/PortDeck-0.2.1-arm64.dmg)** · [更新说明](https://github.com/zzh-0/PortDeck/releases/tag/v0.2.1)
 
 支持搭载 **Apple M 系列芯片** 的 Mac，需要 **macOS 14 或更高版本**。
 
@@ -137,10 +139,10 @@ Docker 默认显示。可以在「设置 → 侧边栏显示」中隐藏入口�
 <details>
 <summary><strong>如何校验安装包？</strong></summary>
 
-将 [SHA-256 校验文件](https://github.com/zzh-0/PortDeck/releases/download/v0.2.0/PortDeck-0.2.0-arm64.dmg.sha256) 和 DMG 放在同一文件夹，在该目录打开终端并运行以下命令。显示 `OK` 表示文件与校验值一致。
+将 [SHA-256 校验文件](https://github.com/zzh-0/PortDeck/releases/download/v0.2.1/PortDeck-0.2.1-arm64.dmg.sha256) 和 DMG 放在同一文件夹，在该目录打开终端并运行以下命令。显示 `OK` 表示文件与校验值一致。
 
 ```sh
-shasum -a 256 -c PortDeck-0.2.0-arm64.dmg.sha256
+shasum -a 256 -c PortDeck-0.2.1-arm64.dmg.sha256
 ```
 
 </details>
